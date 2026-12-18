@@ -1,11 +1,12 @@
 """PipeWatch localhost demonstration. No actual petroleum equipment is connected."""
 from __future__ import annotations
 import asyncio, base64, contextlib, hashlib, hmac, json, math, os, secrets, sqlite3, time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Request, Response, HTTPException, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -13,7 +14,13 @@ ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("PIPEWATCH_DB", ROOT / "data" / "pipewatch.sqlite3"))
 DIST = ROOT.parent / "frontend" / "dist"
 INTERVAL = 2
-COOKIE = "pipewatch_session"
+PUBLIC_MODE = os.environ.get("PIPEWATCH_PUBLIC", "").lower() in {"1", "true", "yes"}
+COOKIE = "__Host-pipewatch_session" if PUBLIC_MODE else "pipewatch_session"
+PUBLIC_ACCOUNT_LIMIT = 50
+AUTH_WINDOW_SECONDS = 60
+AUTH_PER_CLIENT = 20
+AUTH_GLOBAL = 120
+_auth_attempts: deque[tuple[float, str]] = deque()
 B64 = lambda x: base64.urlsafe_b64encode(x).decode().rstrip("=")
 
 def utc():
@@ -63,7 +70,7 @@ def set_session(con, response, user_id):
     sid, expiry = secrets.token_urlsafe(24), int(time.time()) + 86400
     con.execute("INSERT INTO sessions VALUES (?, ?, ?)", (sid, user_id, expiry))
     token = sign(con, {"sub": user_id, "jti": sid, "exp": expiry})
-    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=False, max_age=86400, path="/")
+    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=PUBLIC_MODE, max_age=86400, path="/")
 
 def session_claims(request, con):
     try:
@@ -148,7 +155,42 @@ async def lifespan(app):
     with contextlib.suppress(asyncio.CancelledError):
         await task
 
-app = FastAPI(title="PipeWatch Local API", lifespan=lifespan)
+app = FastAPI(
+    title="PipeWatch Simulation API",
+    lifespan=lifespan,
+    docs_url=None if PUBLIC_MODE else "/docs",
+    redoc_url=None if PUBLIC_MODE else "/redoc",
+    openapi_url=None if PUBLIC_MODE else "/openapi.json",
+)
+
+@app.middleware("http")
+async def public_demo_protection(request: Request, call_next):
+    if not PUBLIC_MODE:
+        return await call_next(request)
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path.startswith("/api/"):
+        origin = request.headers.get("origin")
+        expected = "https://" + request.headers.get("host", "").lower()
+        if (origin and origin.lower() != expected) or request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail":"Cross-origin requests are not permitted."}, status_code=403)
+        length = request.headers.get("content-length")
+        if length and (not length.isdecimal() or int(length) > 32768):
+            return JSONResponse({"detail":"Request body is too large."}, status_code=413)
+    if request.method == "POST" and request.url.path in {"/api/login", "/api/register"}:
+        now = time.monotonic()
+        while _auth_attempts and _auth_attempts[0][0] <= now - AUTH_WINDOW_SECONDS:
+            _auth_attempts.popleft()
+        client = request.client.host if request.client else "unknown"
+        if len(_auth_attempts) >= AUTH_GLOBAL or sum(ip == client for _, ip in _auth_attempts) >= AUTH_PER_CLIENT:
+            return JSONResponse({"detail":"Too many authentication attempts. Please wait a minute."}, status_code=429, headers={"Retry-After":"60"})
+        _auth_attempts.append((now, client))
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 class Register(BaseModel):
     organization: str = Field(min_length=2,max_length=100)
@@ -165,6 +207,10 @@ class Fault(BaseModel):
 
 @app.get("/api/health")
 def health():
+    if PUBLIC_MODE and not (DIST / "index.html").is_file():
+        raise HTTPException(503, "Frontend unavailable.")
+    with connection() as con:
+        con.execute("SELECT 1").fetchone()
     return {"status":"ok","mode":"simulation","interval_seconds":INTERVAL}
 
 @app.post("/api/register", status_code=201)
@@ -174,6 +220,9 @@ def register(data: Register,response: Response):
         raise HTTPException(400,"Please enter a valid name, organization and email.")
     hashed = pw_hash(data.password)
     with connection() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if PUBLIC_MODE and con.execute("SELECT COUNT(*) FROM users").fetchone()[0] >= PUBLIC_ACCOUNT_LIMIT:
+            raise HTTPException(503, "The demonstration workspace limit has been reached.")
         try:
             org_id = con.execute("INSERT INTO organizations(name) VALUES (?)",(org,)).lastrowid
             user_id = con.execute("INSERT INTO users(org_id,name,email,password) VALUES (?,?,?,?)",(org_id,name,email,hashed)).lastrowid
@@ -200,7 +249,7 @@ def logout(request:Request,response:Response):
             con.execute("DELETE FROM sessions WHERE id=?",(claims["jti"],))
         except HTTPException:
             pass
-    response.delete_cookie(COOKIE,path="/")
+    response.delete_cookie(COOKIE,path="/",secure=PUBLIC_MODE,httponly=True,samesite="strict")
     return {"ok":True}
 
 @app.get("/api/me")
