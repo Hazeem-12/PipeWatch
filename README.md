@@ -88,3 +88,11 @@ The backend test covers authentication, unauthorized access, duplicate signup, t
 - If Python is not recognized, install Python and enable its PATH option, then reopen the terminal.
 - If the 3D environment is slow, choose Lite graphics. Browser WebGL/hardware acceleration must be available for the interactive scene; the monitoring UI works even without WebGL.
 - To reset an account and all its data permanently, stop the backend and delete backend/data/pipewatch.sqlite3. This operation is irreversible, so back up the database first if you want to retain incident records.
+
+## Public hackathon hosting (Render)
+
+The cloud version uses the same compiled frontend and FastAPI backend in a single Docker web service. Its container reads the hosting provider's PORT environment variable (default 8000 for local Docker), runs as a non-root user, and uses /api/health for readiness checks. Set PIPEWATCH_PUBLIC=1 on the HTTPS-hosted service to enable secure session cookies, browser origin checks, a basic sign-in and registration rate limit, security headers and a maximum of 50 demo accounts. The localhost launcher retains local HTTP support when that variable is unset.
+
+Render's free service uses an ephemeral filesystem and may sleep when idle. The demo's SQLite data, accounts and incidents can be lost on a restart or redeploy. Do not enter sensitive or real operational data. Use dedicated persistent storage and review security, scaling and abuse controls before any production use.
+
+Public-mode regression test: `python tests/test_public.py` (install httpx if needed).
