@@ -1,0 +1,269 @@
+"""PipeWatch localhost demonstration. No actual petroleum equipment is connected."""
+from __future__ import annotations
+import asyncio, base64, contextlib, hashlib, hmac, json, math, os, secrets, sqlite3, time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI, Request, Response, HTTPException, Depends
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent
+DB = Path(os.environ.get("PIPEWATCH_DB", ROOT / "data" / "pipewatch.sqlite3"))
+DIST = ROOT.parent / "frontend" / "dist"
+INTERVAL = 2
+COOKIE = "pipewatch_session"
+B64 = lambda x: base64.urlsafe_b64encode(x).decode().rstrip("=")
+
+def utc():
+    return datetime.now(timezone.utc).isoformat()
+
+@contextlib.contextmanager
+def connection():
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    try:
+        with con:
+            yield con
+    finally:
+        con.close()
+
+def initialize():
+    with connection() as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS organizations (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES organizations(id), name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS simulations (org_id INTEGER PRIMARY KEY REFERENCES organizations(id), state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES organizations(id), section INTEGER NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT, loss_pct REAL NOT NULL, pressure_drop REAL NOT NULL, lost_m3 REAL NOT NULL DEFAULT 0);
+        """)
+        con.execute("INSERT OR IGNORE INTO config VALUES ('jwt_secret', ?)", (secrets.token_hex(48),))
+        con.execute("DELETE FROM sessions WHERE expires < ?", (int(time.time()),))
+
+def pw_hash(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600_000)
+    return salt + ":" + digest.hex()
+
+def valid_password(password, encoded):
+    return hmac.compare_digest(pw_hash(password, encoded.split(":")[0]), encoded)
+
+def sign(con, payload):
+    key = con.execute("SELECT v FROM config WHERE k='jwt_secret'").fetchone()[0].encode()
+    header = B64(b'{"alg":"HS256","typ":"JWT"}')
+    data = B64(json.dumps(payload, separators=(",", ":")).encode())
+    body = header + "." + data
+    return body + "." + B64(hmac.new(key, body.encode(), hashlib.sha256).digest())
+
+def set_session(con, response, user_id):
+    sid, expiry = secrets.token_urlsafe(24), int(time.time()) + 86400
+    con.execute("INSERT INTO sessions VALUES (?, ?, ?)", (sid, user_id, expiry))
+    token = sign(con, {"sub": user_id, "jti": sid, "exp": expiry})
+    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=False, max_age=86400, path="/")
+
+def session_claims(request, con):
+    try:
+        token = request.cookies.get(COOKIE, "")
+        _, encoded, _ = token.split(".")
+        payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        if not hmac.compare_digest(token, sign(con, payload)) or payload["exp"] < time.time():
+            raise ValueError()
+        row = con.execute("SELECT user_id FROM sessions WHERE id=? AND expires>?", (payload["jti"], time.time())).fetchone()
+        if not row or row[0] != payload["sub"]:
+            raise ValueError()
+        return payload
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        raise HTTPException(401, "Please sign in again.")
+
+def current_user(request: Request):
+    with connection() as con:
+        claims = session_claims(request, con)
+        row = con.execute("SELECT u.id,u.name,u.email,u.org_id,o.name organization FROM users u JOIN organizations o ON o.id=u.org_id WHERE u.id=?", (claims["sub"],)).fetchone()
+        if not row:
+            raise HTTPException(401, "Account not found.")
+        return dict(row)
+
+def base_state():
+    return {"tick": 0, "fault": None, "streak": 0, "event_id": None, "history": [], "readings": [], "sections": [], "lost_m3": 0, "last_update": utc()}
+
+def sample(state, con=None, org_id=None):
+    state["tick"] += 1
+    t, fault = state["tick"], state["fault"]
+    inlet = 120 + 1.2 * math.sin(t / 7)
+    readings = []
+    for i in range(5):
+        downstream = fault is not None and i >= fault
+        normal = round(10.5 - 0.3*i + .055*math.sin(t/5+i), 3)
+        pressure = round(normal - (1.25 if downstream else 0), 3)
+        flow = round(inlet * (.88 if downstream else 1), 2)
+        readings.append({"station": i+1, "flow": flow, "pressure": pressure, "expected_pressure": round(10.5-.3*i, 2), "temperature": round(38.1+.26*math.sin(t/11+i*.3), 1)})
+    sections = []
+    for i in range(4):
+        a, b = readings[i], readings[i+1]
+        pct = max(0, (a["flow"] - b["flow"]) / a["flow"] * 100)
+        deficit = max(0, b["expected_pressure"] - b["pressure"])
+        abnormal = pct > 5 and deficit > .5
+        if i+1 == fault:
+            state["streak"] = state["streak"] + 1 if abnormal else 0
+            state["lost_m3"] += max(0, a["flow"]-b["flow"]) * INTERVAL / 3600
+            if state["streak"] >= 3 and state["event_id"] is None and con is not None:
+                cur = con.execute("INSERT INTO incidents (org_id,section,created_at,loss_pct,pressure_drop,lost_m3) VALUES (?,?,?,?,?,?)", (org_id,i+1,utc(),pct,deficit,state["lost_m3"]))
+                state["event_id"] = cur.lastrowid
+            if state["event_id"] and con is not None:
+                con.execute("UPDATE incidents SET lost_m3=? WHERE id=? AND org_id=?", (state["lost_m3"],state["event_id"],org_id))
+        status = "confirmed" if abnormal and i+1 == fault and state["streak"] >= 3 else "suspected" if abnormal else "normal"
+        sections.append({"section": i+1, "flow_loss_pct": round(pct,2), "pressure_deficit": round(deficit,2), "status": status, "streak": state["streak"] if i+1 == fault else 0})
+    state["readings"], state["sections"], state["last_update"] = readings, sections, utc()
+    state["history"] = (state["history"] + [{"time": state["last_update"], "inlet": readings[0]["flow"], "outlet": readings[-1]["flow"], "inlet_pressure": readings[0]["pressure"], "outlet_pressure": readings[-1]["pressure"]}])[-60:]
+    return state
+
+def save_state(con, org, state):
+    con.execute("INSERT INTO simulations VALUES (?,?) ON CONFLICT(org_id) DO UPDATE SET state=excluded.state", (org,json.dumps(state)))
+
+def load_state(con, org):
+    row = con.execute("SELECT state FROM simulations WHERE org_id=?", (org,)).fetchone()
+    return json.loads(row[0]) if row else sample(base_state())
+
+async def simulation_loop():
+    while True:
+        await asyncio.sleep(INTERVAL)
+        try:
+            with connection() as con:
+                con.execute("BEGIN IMMEDIATE")
+                for row in con.execute("SELECT * FROM simulations").fetchall():
+                    save_state(con, row["org_id"], sample(json.loads(row["state"]), con, row["org_id"]))
+        except Exception as exc:
+            print("Simulation tick failed:", exc)
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    initialize()
+    task = asyncio.create_task(simulation_loop())
+    yield
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+app = FastAPI(title="PipeWatch Local API", lifespan=lifespan)
+
+class Register(BaseModel):
+    organization: str = Field(min_length=2,max_length=100)
+    name: str = Field(min_length=2,max_length=100)
+    email: str = Field(min_length=3,max_length=160)
+    password: str = Field(min_length=8,max_length=128)
+
+class Login(BaseModel):
+    email: str = Field(max_length=160)
+    password: str = Field(max_length=128)
+
+class Fault(BaseModel):
+    section: Literal[1,2,3,4] | None = None
+
+@app.get("/api/health")
+def health():
+    return {"status":"ok","mode":"simulation","interval_seconds":INTERVAL}
+
+@app.post("/api/register", status_code=201)
+def register(data: Register,response: Response):
+    email, name, org = data.email.strip().lower(), data.name.strip(), data.organization.strip()
+    if "@" not in email or "." not in email.rsplit("@",1)[-1] or len(name)<2 or len(org)<2:
+        raise HTTPException(400,"Please enter a valid name, organization and email.")
+    hashed = pw_hash(data.password)
+    with connection() as con:
+        try:
+            org_id = con.execute("INSERT INTO organizations(name) VALUES (?)",(org,)).lastrowid
+            user_id = con.execute("INSERT INTO users(org_id,name,email,password) VALUES (?,?,?,?)",(org_id,name,email,hashed)).lastrowid
+        except sqlite3.IntegrityError:
+            raise HTTPException(409,"That email is already registered.")
+        save_state(con, org_id, sample(base_state()))
+        set_session(con,response,user_id)
+        return {"id":user_id,"name":name,"email":email,"organization":org,"org_id":org_id}
+
+@app.post("/api/login")
+def login(data: Login,response: Response):
+    with connection() as con:
+        row = con.execute("SELECT u.*,o.name organization FROM users u JOIN organizations o ON o.id=u.org_id WHERE u.email=?",(data.email.strip().lower(),)).fetchone()
+        if not row or not valid_password(data.password,row["password"]):
+            raise HTTPException(401,"Incorrect email or password.")
+        set_session(con,response,row["id"])
+        return {k:row[k] for k in ("id","name","email","organization","org_id")}
+
+@app.post("/api/logout")
+def logout(request:Request,response:Response):
+    with connection() as con:
+        try:
+            claims=session_claims(request,con)
+            con.execute("DELETE FROM sessions WHERE id=?",(claims["jti"],))
+        except HTTPException:
+            pass
+    response.delete_cookie(COOKIE,path="/")
+    return {"ok":True}
+
+@app.get("/api/me")
+def me(user=Depends(current_user)):
+    return user
+
+@app.get("/api/simulation")
+def simulation(user=Depends(current_user)):
+    with connection() as con:
+        return load_state(con,user["org_id"])
+
+@app.post("/api/simulation/leak")
+def leak(data:Fault,user=Depends(current_user)):
+    with connection() as con:
+        con.execute("BEGIN IMMEDIATE")
+        state=load_state(con,user["org_id"])
+        if state["fault"] == data.section:
+            return state
+        if state["fault"] is not None and data.section is not None:
+            raise HTTPException(409,"Clear the existing simulated leak before injecting another.")
+        state.update(fault=data.section,streak=0,event_id=None,lost_m3=0)
+        # Next scheduled reading determines injection detection; clearing restores baseline immediately.
+        if data.section is None:
+            sample(state)
+        save_state(con,user["org_id"],state)
+        return state
+
+@app.post("/api/simulation/reset")
+def reset(user=Depends(current_user)):
+    with connection() as con:
+        con.execute("BEGIN IMMEDIATE")
+        state=sample(base_state())
+        save_state(con,user["org_id"],state)
+        return state
+
+@app.get("/api/incidents")
+def incidents(user=Depends(current_user)):
+    with connection() as con:
+        return [dict(row) for row in con.execute("SELECT * FROM incidents WHERE org_id=? ORDER BY id DESC",(user["org_id"],)).fetchall()]
+
+@app.post("/api/incidents/{incident_id}/resolve")
+def resolve(incident_id:int,user=Depends(current_user)):
+    with connection() as con:
+        con.execute("BEGIN IMMEDIATE")
+        state=load_state(con,user["org_id"])
+        if state["event_id"] == incident_id and state["fault"] is not None:
+            raise HTTPException(409,"Clear the simulated leak before resolving this incident.")
+        cur=con.execute("UPDATE incidents SET resolved_at=COALESCE(resolved_at,?) WHERE id=? AND org_id=?",(utc(),incident_id,user["org_id"]))
+        if not cur.rowcount:
+            raise HTTPException(404,"Incident not found.")
+        return {"ok":True}
+
+if DIST.exists():
+    app.mount("/assets",StaticFiles(directory=DIST / "assets"),name="assets")
+    @app.get("/{path:path}",include_in_schema=False)
+    def frontend(path:str):
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        item=(DIST/path).resolve()
+        if item.is_file() and item.is_relative_to(DIST.resolve()):
+            return FileResponse(item)
+        return FileResponse(DIST/"index.html")
+else:
+    @app.get("/")
+    def not_built():
+        return {"message":"Frontend is not built. Run npm install and npm run build in frontend, then restart the backend."}

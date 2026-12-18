@@ -1,0 +1,9 @@
+services:
+  pipewatch:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - pipewatch_data:/app/data
+volumes:
+  pipewatch_data:
