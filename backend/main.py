@@ -1,6 +1,6 @@
 """PipeWatch localhost demonstration. No actual petroleum equipment is connected."""
 from __future__ import annotations
-import asyncio, base64, contextlib, hashlib, hmac, json, math, os, secrets, sqlite3, time
+import asyncio, base64, contextlib, hashlib, hmac, json, math, os, secrets, sqlite3, threading, time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +9,10 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+try:
+    from . import gemini
+except ImportError:  # Existing standalone backend tests
+    import gemini
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("PIPEWATCH_DB", ROOT / "data" / "pipewatch.sqlite3"))
@@ -20,6 +24,11 @@ PUBLIC_ACCOUNT_LIMIT = 50
 AUTH_WINDOW_SECONDS = 60
 AUTH_PER_CLIENT = 20
 AUTH_GLOBAL = 120
+AI_DAILY_ORG = 6
+AI_DAILY_GLOBAL = 30
+AI_CONCURRENCY = threading.BoundedSemaphore(2)
+AI_LOCK = threading.Lock()
+AI_PENDING: set[int] = set()
 _auth_attempts: deque[tuple[float, str]] = deque()
 B64 = lambda x: base64.urlsafe_b64encode(x).decode().rstrip("=")
 
@@ -47,6 +56,9 @@ def initialize():
         CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS simulations (org_id INTEGER PRIMARY KEY REFERENCES organizations(id), state TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES organizations(id), section INTEGER NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT, loss_pct REAL NOT NULL, pressure_drop REAL NOT NULL, lost_m3 REAL NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS incident_analyses (incident_id INTEGER PRIMARY KEY REFERENCES incidents(id), model TEXT NOT NULL, generated_at TEXT NOT NULL, report TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS ai_attempts (org_id INTEGER NOT NULL REFERENCES organizations(id), attempted_at REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS ai_attempts_time ON ai_attempts(attempted_at);
         """)
         con.execute("INSERT OR IGNORE INTO config VALUES ('jwt_secret', ?)", (secrets.token_hex(48),))
         con.execute("DELETE FROM sessions WHERE expires < ?", (int(time.time()),))
@@ -301,6 +313,84 @@ def resolve(incident_id:int,user=Depends(current_user)):
         if not cur.rowcount:
             raise HTTPException(404,"Incident not found.")
         return {"ok":True}
+
+def analysis_incident(con, incident_id, org_id):
+    row = con.execute("SELECT * FROM incidents WHERE id=? AND org_id=?",
+                      (incident_id, org_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Incident not found.")
+    return row
+
+def cached_analysis(con, incident_id):
+    row = con.execute("SELECT * FROM incident_analyses WHERE incident_id=?",
+                      (incident_id,)).fetchone()
+    if row is None:
+        return None
+    return {"model": row["model"], "generated_at": row["generated_at"],
+            "report": json.loads(row["report"])}
+
+def ai_config():
+    try:
+        return gemini.settings()
+    except gemini.GeminiError:
+        return "", ""
+
+@app.get("/api/incidents/{incident_id}/analysis")
+def get_analysis(incident_id: int, user=Depends(current_user)):
+    with connection() as con:
+        analysis_incident(con, incident_id, user["org_id"])
+        return {"configured": bool(ai_config()[0]), "analysis": cached_analysis(con, incident_id)}
+
+@app.post("/api/incidents/{incident_id}/analysis")
+def analyze_incident(incident_id: int, user=Depends(current_user)):
+    org_id = user["org_id"]
+    with connection() as con:
+        row = analysis_incident(con, incident_id, org_id)
+        cached = cached_analysis(con, incident_id)
+        if cached:
+            return cached
+        # Use only immutable numeric measurements from the stored incident.
+        snapshot = {"mode": "simulation", "section": row["section"],
+                    "flow_loss_percent": round(row["loss_pct"], 2),
+                    "pressure_deficit_bar": round(row["pressure_drop"], 2),
+                    "flow_loss_threshold_percent": 5,
+                    "pressure_deficit_threshold_bar": 0.5,
+                    "consecutive_samples": 3, "sample_interval_seconds": INTERVAL}
+    key, model = ai_config()
+    if not key:
+        raise HTTPException(503, "Gemini is not configured. Ask the administrator to set GEMINI_API_KEY.")
+    with AI_LOCK:
+        if incident_id in AI_PENDING or not AI_CONCURRENCY.acquire(blocking=False):
+            raise HTTPException(429, "An analysis is already running or the analyst is busy. Please retry shortly.")
+        AI_PENDING.add(incident_id)
+    try:
+        with connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            cached = cached_analysis(con, incident_id)
+            if cached:
+                return cached
+            now = time.time()
+            con.execute("DELETE FROM ai_attempts WHERE attempted_at < ?", (now-86400,))
+            total = con.execute("SELECT COUNT(*) FROM ai_attempts").fetchone()[0]
+            own = con.execute("SELECT COUNT(*) FROM ai_attempts WHERE org_id=?", (org_id,)).fetchone()[0]
+            recent = con.execute("SELECT 1 FROM ai_attempts WHERE org_id=? AND attempted_at > ?", (org_id, now-10)).fetchone()
+            if total >= AI_DAILY_GLOBAL or own >= AI_DAILY_ORG or recent:
+                raise HTTPException(429, "AI analysis limit reached. Try again later.")
+            con.execute("INSERT INTO ai_attempts VALUES (?,?)", (org_id, now))
+        # No database transaction is held during the external network request.
+        try:
+            report = gemini.generate(snapshot, key, model)
+        except gemini.GeminiError as exc:
+            raise HTTPException(502, str(exc)) from None
+        generated_at = utc()
+        with connection() as con:
+            con.execute("INSERT INTO incident_analyses VALUES (?,?,?,?)",
+                        (incident_id, model, generated_at, json.dumps(report)))
+        return {"model": model, "generated_at": generated_at, "report": report}
+    finally:
+        with AI_LOCK:
+            AI_PENDING.discard(incident_id)
+            AI_CONCURRENCY.release()
 
 if DIST.exists():
     app.mount("/assets",StaticFiles(directory=DIST / "assets"),name="assets")
