@@ -198,6 +198,8 @@ Local interactive API documentation: [http://127.0.0.1:8000/docs](http://127.0.0
 | POST | `/api/simulation/reset` | Restore normal simulation while preserving incident history |
 | GET | `/api/incidents` | List organization incidents |
 | POST | `/api/incidents/{incident_id}/resolve` | Resolve a cleared incident |
+| GET | `/api/incidents/{incident_id}/analysis` | Read a saved Gemini report and configuration status |
+| POST | `/api/incidents/{incident_id}/analysis` | Generate or retrieve an incident analysis |
 
 Monitoring and incident endpoints require an authenticated session. Public mode disables the interactive API documentation.
 
@@ -273,3 +275,18 @@ Public mode enables Secure, HttpOnly, SameSite session cookies, browser origin c
 **Hazeem · Petroleum engineering hackathon project**
 
 [Live application](https://pipewatch.onrender.com) · [GitHub repository](https://github.com/Hazeem-12/PipeWatch)
+
+## Google Gemini incident analyst
+
+PipeWatch's existing deterministic detector is unchanged. After a confirmed simulated incident, open **AI Pipeline Incident Analyst** on Live monitoring or Incident register, select the incident and click **Generate AI analysis**. Gemini explains the saved detection-time flow and pressure imbalance, potential impacts and review points. Output is advisory only; it does not decide whether a leak exists, operate equipment, or resolve incidents.
+
+### Configure securely on Render
+
+1. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey).
+2. In the existing PipeWatch Render web service, open **Environment** and add `GEMINI_API_KEY` with the key as its value. Do not commit it, put it in a Vite variable or share it in chat.
+3. Optional: set `GEMINI_MODEL` to a supported Gemini model ID available to your Google project. Default: `gemini-3.5-flash-lite`.
+4. Save the variables and deploy the updated code. Open the dashboard, simulate a leak, wait for confirmation and generate an analysis.
+
+Without a key, leak simulation, detection, incident management and economics continue normally. The analyst shows a configuration message. Only synthetic section number, saved flow loss, pressure deficit and detection thresholds are transmitted to Google; no user names, email addresses, passwords or organization details are sent. AI reports are saved against their source incident and reused rather than regenerated. The public demo limits attempted generation to 6 per organization and 30 globally per rolling 24 hours, with a short per-organization cooldown and at most two simultaneous requests; these limits and reports reset if the ephemeral SQLite database is lost. Google project quotas and pricing still apply. No claim is made that the model or API is always free.
+
+For local use, set the environment variable securely in the shell that launches the backend (do not commit a secret). To test without credentials, run `python tests/test_ai.py` with the existing test dependency `httpx` installed; these tests mock Google responses, including failure cases. Live generation requires a real configured key.

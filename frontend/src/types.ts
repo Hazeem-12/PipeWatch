@@ -9,3 +9,6 @@ export async function api<T>(path:string, data?:unknown):Promise<T>{
  if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(typeof body.detail==='string'?body.detail:'Please check your input and try again.')}
  return response.json()
 }
+
+export type IncidentAnalysis={model:string;generated_at:string;report:{summary:string;engineering_insight:string;potential_impact:string;review_points:string[]}}
+export type AnalysisStatus={configured:boolean;analysis:IncidentAnalysis|null}

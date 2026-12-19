@@ -4,3 +4,6 @@ backend/data
 **/__pycache__
 .git
 tests
+
+.env
+.env.*
