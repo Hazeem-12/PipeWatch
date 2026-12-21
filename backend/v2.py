@@ -431,3 +431,19 @@ def protomaps_script():
 
 from . import v2_simulation
 app.include_router(v2_simulation.build_router(connection, signed_in, org_membership, audit))
+
+from . import v2_notifications
+app.include_router(v2_notifications.build_router(connection, signed_in, org_membership))
+
+
+@app.get("/notifications", include_in_schema=False)
+def notifications_page():
+    return FileResponse(_LOGIN_DIR / "notifications.html", headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "Referrer-Policy": "no-referrer",
+    })
+
+
+@app.get("/v2-notifications.js", include_in_schema=False)
+def notifications_script():
+    return FileResponse(_LOGIN_DIR / "notifications.js", media_type="application/javascript")
