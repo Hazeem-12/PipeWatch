@@ -5,12 +5,13 @@ import math
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 
 from .v2_maps import pipe_row
 from .v2_notifications import deliver_in_app
+from . import v2_email
 
 INTERVAL = 2
 IDLE_SECONDS = 30
@@ -131,6 +132,7 @@ def persist_incidents(conn,org,pid,state):
         """,(org,pid,UUID(item["id"]),item["flow_loss_pct"],item["pressure_deficit_bar"],item["estimated_loss_m3"])).fetchone()
         if new_incident:
             deliver_in_app(conn,org,new_incident["id"])
+            v2_email.queue_email(conn,org,new_incident["id"])
         else:
             conn.execute("""
               UPDATE pipewatch.incidents SET estimated_loss_m3=GREATEST(estimated_loss_m3,%s)
@@ -192,13 +194,15 @@ def build_router(connection,signed_in,membership,audit):
             return snapshot(conn,org_id,pid,state,stations,sections,now)
 
     @router.post("/simulation/tick")
-    def tick(org_id:UUID,pid:UUID,request:Request):
+    def tick(org_id:UUID,pid:UUID,request:Request,background_tasks:BackgroundTasks):
         with connection() as conn:
             _,stations,sections,state=context(conn,org_id,pid,request,True)
             now=datetime.now(timezone.utc)
             if is_running(state,now) and age_seconds(state,now)>=INTERVAL:
                 sample(state,stations,sections,now)
                 persist_incidents(conn,org_id,pid,state)
+                if v2_email.config() and any(x["status"]=="confirmed" for x in state["sections"]):
+                    background_tasks.add_task(v2_email.dispatch,connection,org_id)
                 if state["run_ticks"]>=MAX_RUN_TICKS:state.update(running=False,pause_reason="run_limit")
                 save(conn,org_id,pid,state)
             elif state["running"] and not is_running(state,now):
