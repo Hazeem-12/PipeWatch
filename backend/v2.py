@@ -390,3 +390,35 @@ def staging_login_script():
 @app.get("/v2-login.css", include_in_schema=False)
 def staging_login_style():
     return FileResponse(_LOGIN_DIR / "login.css", media_type="text/css")
+
+
+from . import v2_maps
+app.include_router(v2_maps.build_router(connection, signed_in, org_membership, audit))
+
+
+@app.get("/maps", include_in_schema=False)
+def mapping_page():
+    return FileResponse(_LOGIN_DIR / "maps.html", headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tiles.openfreemap.org; connect-src 'self' https://tiles.openfreemap.org; worker-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "Referrer-Policy": "no-referrer",
+    })
+
+
+@app.get("/v2-maps.js", include_in_schema=False)
+def mapping_script():
+    return FileResponse(_LOGIN_DIR / "maps.js", media_type="application/javascript")
+
+
+@app.get("/v2-maps.css", include_in_schema=False)
+def mapping_style():
+    return FileResponse(_LOGIN_DIR / "maps.css", media_type="text/css")
+
+
+@app.get("/maplibre-gl.js", include_in_schema=False)
+def maplibre_script():
+    return FileResponse(_LOGIN_DIR / "vendor" / "maplibre-gl.js", media_type="application/javascript")
+
+
+@app.get("/maplibre-gl.css", include_in_schema=False)
+def maplibre_style():
+    return FileResponse(_LOGIN_DIR / "vendor" / "maplibre-gl.css", media_type="text/css")
