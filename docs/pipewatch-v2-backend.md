@@ -43,7 +43,7 @@ Use `Dockerfile.v2` for the separate Render service. Do not change the existing 
 - GET /api/v2/organizations/{org_id}/members: admin-only member listing.
 
 The API uses opaque, hashed session tokens and HTTP-only, secure cookies in public HTTPS mode.
-Email verification and Google OAuth are not implemented yet. The four membership roles are represented in the schema and access checks; invites, role changes, pipeline data endpoints, mapping, simulation, notifications and the AI agent come in later phases.
+Google OAuth and private pipeline mapping are implemented in the sections below. Password-based email verification, team invitations, role changes, simulation, notifications and the AI agent are forthcoming.
 New account and workspace counts are capped for initial free-tier development.
 
 ## Test
@@ -74,3 +74,13 @@ If the Google email already has an existing password account, use password login
 The staging interface is not the finished dashboard. No original PipeWatch service, database or main branch changes are needed. Without the OAuth client environment variables, Google sign-in remains unavailable and password login continues to work.
 
 Run local tests: `python -m unittest discover -s tests -p 'test_v2*.py'`. Tests use synthetic signing keys and mocked Google exchanges; real-provider testing requires a configured OAuth client and an approved Google test account.
+
+## Geographic pipeline editor (development)
+
+After signing in, select **Open pipeline maps**. Choose an organization, draw a route by clicking the map or entering WGS84 coordinates, and mark its monitoring stations. The first and last vertices are required stations. Saving creates the pipeline, stations and neighboring sections in one PostgreSQL transaction. PostGIS calculates the stored route's geographic length. Preview length is an approximation.
+
+The new mapping API uses `/api/v2/organizations/{org_id}/pipelines` (GET/POST) and `/api/v2/organizations/{org_id}/pipelines/{pipeline_id}` (GET/PUT). All reads and writes verify workspace membership. Only admins and engineers can create or edit. Development limits: 25 pipelines per workspace, 100 distinct route vertices, 20 stations. Edits preserve station identities and count and are blocked when monitoring data already exists; revision checking prevents overwriting another edit. No deletion endpoint. No external basemap receives the saved pipeline GeoJSON; the browser requests map tiles for the viewed area, so the provider can infer approximate viewed locations. Use private/self-hosted basemaps before handling sensitive operational infrastructure.
+
+MapLibre GL JS 5.6.1 is installed during the Docker build and served from the same origin. Basemap tiles come from OpenFreeMap (OpenStreetMap/OpenMapTiles attribution); no API key or paid mapping account. This third-party community service is best effort. If the basemap/renderer is unavailable, use manual WGS84 coordinate entry. For local development, install the renderer with `npm install --prefix /tmp/pipewatch-maps maplibre-gl@5.6.1`, create `backend/v2_web/vendor` and copy `dist/maplibre-gl.js` and `dist/maplibre-gl.css` from the installed package into it. Do not commit bundled vendor files. The sample route is fictional and not actual pipeline infrastructure.
+
+The map is still a staging interface. Sensor simulation, leak indicators, emergency notifications and Gemini chat are separate forthcoming phases. Mapping does not connect to real hardware, validate actual asset locations or perform emergency dispatch.
