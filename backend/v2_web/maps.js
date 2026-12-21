@@ -20,38 +20,66 @@ function metrics(){
   $("length").textContent=p.length>1?((state.draft?"≈ ":"")+(state.draft?km(p):state.selected.length_km).toFixed(2)+" km"):"—";
   $("station-count").textContent=count;$("sections").textContent=Math.max(0,count-1);$("fit").disabled=!p.length||!state.ready;
 }
+function tooltipText(text){const el=document.createElement("span");el.textContent=text;return el;}
 function renderMap(){
   metrics();if(!state.ready)return;
-  const points=routePoints(),features=[],coords=points.map(p=>[p.lon,p.lat]);
-  if(coords.length>1)features.push({type:"Feature",properties:{kind:"route"},geometry:{type:"LineString",coordinates:coords}});
-  let seq=0;points.forEach((p,i)=>{const station=stationAt(i,points);if(station)seq++;features.push({type:"Feature",properties:{kind:station?"station":"vertex",label:station?(p.name||"Station "+seq):"Point "+(i+1)},geometry:{type:"Point",coordinates:[p.lon,p.lat]}});});
-  state.map.getSource("pipewatch").setData({type:"FeatureCollection",features});
+  const points=routePoints(),coords=points.map(p=>[p.lat,p.lon]);
+  state.overlay.clearLayers();
+  if(coords.length>1){
+    L.polyline(coords,{color:"#fff",weight:9,opacity:1,interactive:false}).addTo(state.overlay);
+    L.polyline(coords,{color:"#096c58",weight:5,opacity:1,interactive:false}).addTo(state.overlay);
+  }
+  let seq=0;points.forEach((p,i)=>{
+    const station=stationAt(i,points);if(station)seq++;
+    const marker=L.circleMarker([p.lat,p.lon],{radius:station?7:4,color:station?"#fff":"#487f70",weight:2.5,fillColor:station?"#163e36":"#fff",fillOpacity:1,interactive:!state.draft});
+    marker.addTo(state.overlay);
+    if(!state.draft)marker.bindTooltip(tooltipText(p.name||"Station "+seq));
+  });
+}
+async function basemap(map){
+  try{
+    const response=await fetch("https://tiles.openfreemap.org/planet",{credentials:"omit",referrerPolicy:"no-referrer"});
+    if(!response.ok)throw new Error("Tile metadata unavailable");
+    const json=await response.json(),url=json.tiles?.[0];
+    if(typeof url!=="string"||!/^https:\/\/tiles\.openfreemap\.org\/planet\/[A-Za-z0-9_-]+\/\{z\}\/\{x\}\/\{y\}\.pbf$/.test(url))throw new Error("Unexpected tile URL");
+    const P=protomapsL,poly=(dataLayer,fill)=>({dataLayer,filter:(_,f)=>f.geomType===3,symbolizer:new P.PolygonSymbolizer({fill})});
+    const line=(dataLayer,color,width,minimum=0)=>({dataLayer,minzoom:minimum,filter:(_,f)=>f.geomType===2,symbolizer:new P.LineSymbolizer({color,width})});
+    const labels=(dataLayer,minzoom,filter,options={})=>({dataLayer,minzoom,filter,symbolizer:new P.CenteredTextSymbolizer({labelProps:["name:en","name"],fontFamily:"sans-serif",fontSize:12,fill:"#39554d",stroke:"#fff",width:2,...options})});
+    const layer=P.leafletLayer({
+      url,maxDataZoom:14,noWrap:true,maxZoom:19,backgroundColor:"#edf0e7",
+      devicePixelRatio:Math.min(window.devicePixelRatio||1,1.5),
+      attribution:'<a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © OpenMapTiles',
+      paintRules:[
+        poly("landcover","#dce8ce"),poly("landuse","#e4e9d7"),poly("park","#c9e5c9"),
+        poly("water","#a7d2df"),line("waterway","#a7d2df",1.4,7),
+        line("boundary","#a1aaa4",1,2),line("transportation","#d9c6a0",2.8,5),
+        line("transportation","#ffffff",1.8,8),poly("building","#d1d8ce")
+      ],
+      labelRules:[
+        labels("place",2,(_,f)=>f.geomType===1&&["country","state","city","town","village","suburb"].includes(f.props.class),{fontWeight:600,fontSize:z=>z<7?12:13}),
+        labels("water_name",6,(_,f)=>f.geomType===1,{fill:"#4b879e",fontSize:11})
+      ]
+    });
+    layer.on("tileerror",()=>{mapMessage("Some map tiles are unavailable. Drawing and coordinate entry still work.");});
+    layer.on("load",()=>{mapMessage("");});
+    layer.addTo(map);
+    mapMessage("");
+  }catch{mapMessage("Basemap unavailable. You can still draw routes or enter coordinates.");}
 }
 function initMap(){
-  if(!window.maplibregl){mapMessage("Map renderer unavailable. You can still enter coordinates manually.");return;}
+  if(!window.L||!window.protomapsL){mapMessage("Map renderer unavailable. You can still enter coordinates manually.");return;}
   try{
-    const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/liberty",center:[8,9],zoom:5,renderWorldCopies:false,attributionControl:true,maxZoom:20});
-    state.map=map;map.addControl(new maplibregl.NavigationControl(),"top-right");
-    map.on("load",()=>{
-      map.addSource("pipewatch",{type:"geojson",data:empty()});
-      map.addLayer({id:"route-shadow",type:"line",source:"pipewatch",filter:["==",["get","kind"],"route"],paint:{"line-color":"#ffffff","line-width":9,"line-opacity":.95}});
-      map.addLayer({id:"route",type:"line",source:"pipewatch",filter:["==",["get","kind"],"route"],paint:{"line-color":"#096c58","line-width":5}});
-      map.addLayer({id:"vertices",type:"circle",source:"pipewatch",filter:["==",["get","kind"],"vertex"],paint:{"circle-color":"#fff","circle-radius":4,"circle-stroke-color":"#487f70","circle-stroke-width":2}});
-      map.addLayer({id:"stations",type:"circle",source:"pipewatch",filter:["==",["get","kind"],"station"],paint:{"circle-color":"#163e36","circle-radius":7,"circle-stroke-color":"#fff","circle-stroke-width":2.5}});
-      state.ready=true;mapMessage(state.draft?"Click the map to add route points.":"");renderMap();if(state.selected)fitRoute();
-    });
-    map.on("error",()=>{if(!state.ready)mapMessage("Basemap unavailable. You can still enter coordinates manually.");});
-    map.on("click",e=>{
-      if(state.draft){addPoint(e.lngLat.lat,e.lngLat.lng);return;}
-      if(!state.ready)return;
-      const f=map.queryRenderedFeatures(e.point,{layers:["stations"]})[0];if(f){const t=document.createElement("div");t.textContent=f.properties.label;new maplibregl.Popup().setLngLat(f.geometry.coordinates).setDOMContent(t).addTo(map);}
-    });
-  }catch{mapMessage("Interactive map requires WebGL. Coordinate entry still works.");}
+    const map=L.map("map",{preferCanvas:true,minZoom:2,maxZoom:19,worldCopyJump:false,maxBounds:[[-85,-180],[85,180]],maxBoundsViscosity:.9}).setView([9,8],5);
+    state.map=map;state.overlay=L.layerGroup().addTo(map);state.ready=true;
+    map.on("click",e=>{if(state.draft)addPoint(e.latlng.lat,e.latlng.lng);});
+    renderMap();if(state.selected)fitRoute();
+    basemap(map);
+  }catch{mapMessage("Map renderer unavailable. Coordinate entry still works.");}
 }
 function fitRoute(){
   if(!state.ready)return;const p=routePoints();if(!p.length)return;
-  if(p.length===1){state.map.flyTo({center:[p[0].lon,p[0].lat],zoom:12});return;}
-  const b=new maplibregl.LngLatBounds();p.forEach(x=>b.extend([x.lon,x.lat]));state.map.fitBounds(b,{padding:65,maxZoom:17,duration:600});
+  if(p.length===1){state.map.setView([p[0].lat,p[0].lon],12);return;}
+  state.map.fitBounds(L.latLngBounds(p.map(x=>[x.lat,x.lon])),{padding:[55,55],maxZoom:17,animate:true});
 }
 function renderList(){
   const list=$("pipeline-list");list.replaceChildren();
@@ -75,7 +103,7 @@ function renderView(){
   $("edit").hidden=!editable();
   const rows=$("station-rows");rows.replaceChildren();
   if(state.selected&&!state.draft){for(const s of state.selected.stations){const tr=document.createElement("tr");for(const v of [s.name,s.station_code,s.latitude.toFixed(6),s.longitude.toFixed(6)]){const td=document.createElement("td");td.textContent=v;tr.append(td);}rows.append(tr);}}
-  if(state.ready){state.map.getCanvas().style.cursor=state.draft?"crosshair":"";mapMessage(state.draft?"Click anywhere on the map to add route points.":"");}
+  if(state.ready){state.map.getContainer().style.cursor=state.draft?"crosshair":"";if(state.draft)mapMessage("Click anywhere on the map to add route points.");}
   renderMap();
 }
 function startDraft(sample=false,existing=false){
