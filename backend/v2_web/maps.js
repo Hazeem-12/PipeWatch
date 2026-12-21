@@ -1,6 +1,26 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const state={org:null,items:[],selected:null,draft:null,map:null,ready:false,busy:false,serial:0,sim:null,simTimer:null,simBusy:false,simEpoch:0};
+const requested=new URLSearchParams(location.search);
+let requestedPipeline=requested.get("pipeline");
+let alertBusy=false,alertPending=false;
+async function refreshAlerts(){
+  if(!state.org||document.hidden)return;
+  if(alertBusy){alertPending=true;return;}
+  const org=state.org.id;alertBusy=true;
+  try{
+    const data=await api("/organizations/"+org+"/notifications/unread");
+    if(state.org?.id!==org)return;
+    const badge=$("notification-badge");badge.hidden=!data.unread;badge.textContent=data.unread>99?"99+":String(data.unread);
+    $("notification-link").setAttribute("aria-label","Alerts, "+data.unread+" unread");
+  }catch{}finally{alertBusy=false;if(alertPending){alertPending=false;refreshAlerts();}}
+}
+function updateSimulation(data){
+  const previous=new Set(state.sim?.incidents.map(x=>x.id)||[]);
+  state.sim=data;
+  if(data.incidents.some(x=>!previous.has(x.id)))refreshAlerts();
+}
+setInterval(refreshAlerts,20000);
 const empty=()=>({type:"FeatureCollection",features:[]});
 function notice(text,error=false){$("notice").textContent=text;$("notice").classList.toggle("error",error);}
 function mapMessage(text){$("map-status").hidden=!text;$("map-status").textContent=text||"";}
@@ -99,9 +119,9 @@ function renderList(){
   for(const p of state.items){const btn=document.createElement("button"),name=document.createElement("strong"),meta=document.createElement("span");btn.className="pipeline-card";btn.setAttribute("aria-pressed",String(state.selected?.id===p.id));name.textContent=p.name;meta.textContent=p.station_count+" stations · "+Number(p.length_km).toFixed(2)+" km";btn.append(name,meta);btn.onclick=()=>openPipeline(p.id);list.append(btn);}
 }
 async function loadOrg(org){
-  stopSimulationView();state.serial++;state.org=org;state.items=[];state.selected=null;state.draft=null;renderList();renderView();
+  stopSimulationView();state.serial++;state.org=org;$("notification-link").href="/notifications?org="+encodeURIComponent(org.id);$("notification-badge").hidden=true;refreshAlerts();state.items=[];state.selected=null;state.draft=null;renderList();renderView();
   $("new").disabled=$("example").disabled=true;const serial=state.serial;
-  try{const items=await api(endpoint());if(serial!==state.serial)return;state.items=items;renderList();if(items.length)await openPipeline(items[0].id);}
+  try{const items=await api(endpoint());if(serial!==state.serial)return;state.items=items;renderList();if(items.length)await openPipeline(items.find(p=>p.id===requestedPipeline)?.id||items[0].id);requestedPipeline=null;}
   catch(e){if(serial===state.serial)notice(e.message,true);}finally{if(state.org?.id===org.id){$("new").disabled=$("example").disabled=!editable();}}
 }
 async function openPipeline(id){
@@ -220,14 +240,14 @@ async function loadSimulation(tick=false){
   const epoch=state.simEpoch;state.simBusy=true;
   try{
     const data=await api(simPath()+(tick?"/tick":""),tick?"POST":"GET");
-    if(epoch!==state.simEpoch)return;state.sim=data;
+    if(epoch!==state.simEpoch)return;updateSimulation(data);
   }catch(e){if(epoch===state.simEpoch)notice("Simulation: "+e.message,true);}
   finally{if(epoch===state.simEpoch){state.simBusy=false;renderView();scheduleSimulation();}}
 }
 async function simAction(action,body,incident=false){
   if(state.simBusy||!state.selected||state.draft)return;
   clearTimeout(state.simTimer);const epoch=state.simEpoch;state.simBusy=true;renderSimulation();
-  try{const path=incident?endpoint(state.selected.id)+action:simPath()+action;const data=await api(path,"POST",body);if(epoch!==state.simEpoch)return;state.sim=data;notice("");}
+  try{const path=incident?endpoint(state.selected.id)+action:simPath()+action;const data=await api(path,"POST",body);if(epoch!==state.simEpoch)return;updateSimulation(data);notice("");}
   catch(e){if(epoch===state.simEpoch)notice(e.message,true);}
   finally{if(epoch===state.simEpoch){state.simBusy=false;renderView();scheduleSimulation();}}
 }
@@ -235,7 +255,7 @@ $("sim-start").onclick=()=>simAction("/start");
 $("sim-pause").onclick=()=>simAction("/pause");
 $("sim-inject").onclick=()=>simAction("/leak",{section:Number($("sim-section").value)});
 $("sim-clear").onclick=()=>simAction("/clear");
-document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(state.simTimer);}else if(state.selected&&!state.draft)loadSimulation();});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(state.simTimer);}else {refreshAlerts();if(state.selected&&!state.draft)loadSimulation();}});
 $("new").onclick=()=>startDraft();$("example").onclick=()=>startDraft(true);$("edit").onclick=()=>startDraft(false,true);
 $("cancel").onclick=()=>{if(state.busy)return;state.draft=null;renderView();fitRoute();notice("");loadSimulation();};
 $("add-coordinate").onclick=()=>{if(!$("lat").value||!$("lon").value){notice("Enter both coordinates.",true);return;}addPoint(Number($("lat").value),Number($("lon").value));$("lat").value=$("lon").value="";};
@@ -243,5 +263,5 @@ $("undo").onclick=()=>{if(state.draft&&!state.busy){state.draft.points.pop();ren
 $("fit").onclick=fitRoute;$("pipeline-form").onsubmit=save;
 $("name").oninput=()=>{if(state.draft){state.draft.name=$("name").value;$("map-title").textContent=state.draft.name||"New pipeline";}};
 $("signout").onclick=async()=>{try{await api("/auth/logout","POST");location.assign("/");}catch(e){notice(e.message,true);}};
-(async()=>{try{const user=await api("/me");initMap();const orgs=user.organizations;$("org").replaceChildren();for(const org of orgs){const opt=document.createElement("option");opt.value=org.id;opt.textContent=org.name;$("org").append(opt);}$("org").disabled=!orgs.length;$("org").onchange=()=>{if(state.draft&&!confirm("Discard unsaved route changes?")){$("org").value=state.org.id;return;}loadOrg(orgs.find(o=>o.id===$("org").value));};if(orgs.length)await loadOrg(orgs[0]);else notice("No workspace available.",true);}
+(async()=>{try{const user=await api("/me");initMap();const orgs=user.organizations;$("org").replaceChildren();for(const org of orgs){const opt=document.createElement("option");opt.value=org.id;opt.textContent=org.name;$("org").append(opt);}$("org").disabled=!orgs.length;$("org").onchange=()=>{if(state.draft&&!confirm("Discard unsaved route changes?")){$("org").value=state.org.id;return;}loadOrg(orgs.find(o=>o.id===$("org").value));};if(orgs.length){const org=orgs.find(o=>o.id===requested.get("org"))||orgs[0];$("org").value=org.id;await loadOrg(org);}else notice("No workspace available.",true);}
 catch(e){notice(e.message,true);}})();
