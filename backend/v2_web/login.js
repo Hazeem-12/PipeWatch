@@ -11,6 +11,7 @@ async function api(path,method="GET",body){
   return data;
 }
 function showUser(user){
+  if(user.organizations.length){location.replace("/maps");return;}
   $("signed-out").hidden=true;$("signed-in").hidden=false;
   $("heading").textContent="Welcome, "+user.name;$("message").textContent="";
   $("profile").textContent=user.email;$("organizations").replaceChildren();
