@@ -53,3 +53,24 @@ python -m unittest discover -s tests -p test_v2.py -v
 ```
 
 These tests cover authentication primitives, configuration failure, cookie flags, origin protection, safe validation errors and membership enforcement. A real database integration test is needed before public release.
+
+
+## Google Sign In (development)
+
+A staging login page is served at the development service root. Existing password login remains available. Google OIDC uses an authorization code with PKCE, short-lived signed state, a nonce, and server-side RS256 identity token verification. Only identity scopes (openid, email, profile) are requested. Tokens are not persisted; a normal PipeWatch session is issued after verification.
+
+### Set up Google Cloud
+
+1. Open https://console.cloud.google.com/auth/overview in a Google Cloud project used for PipeWatch 2.0.
+2. Configure the Google Auth Platform branding and audience. For development, choose External and keep the app in Testing; add your own Google account under Test users.
+3. Create an OAuth client of type Web application. Set its authorized redirect URI exactly to:
+   `https://pipewatch-v2-dev.onrender.com/api/v2/auth/google/callback`
+   No JavaScript origins are required by this server-side flow.
+4. In Render, open only the `pipewatch-v2-dev` service, Environment, and set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Do not commit them or paste them into chat. Redeploy this service. Its existing database and origin settings must remain intact.
+5. Open https://pipewatch-v2-dev.onrender.com/ and choose Continue with Google. Check that a new private workspace appears. Sign out and sign in with the same Google account again; the same workspace should appear.
+
+If the Google email already has an existing password account, use password login instead. Automatic email-based account linking is intentionally blocked; an explicit account-linking workflow can be added later. Google-only accounts have no password unless a separate verified password setup feature is implemented.
+
+The staging interface is not the finished dashboard. No original PipeWatch service, database or main branch changes are needed. Without the OAuth client environment variables, Google sign-in remains unavailable and password login continues to work.
+
+Run local tests: `python -m unittest discover -s tests -p 'test_v2*.py'`. Tests use synthetic signing keys and mocked Google exchanges; real-provider testing requires a configured OAuth client and an approved Google test account.
