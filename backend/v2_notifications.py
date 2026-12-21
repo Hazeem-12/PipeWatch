@@ -2,12 +2,10 @@
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, StrictBool
-from . import v2_email
 
 
 class Preferences(BaseModel):
     in_app: StrictBool
-    email: StrictBool | None = None
 
 
 def deliver_in_app(conn, org, incident):
@@ -44,7 +42,7 @@ def build_router(connection,signed_in,membership):
         with connection() as conn:
             uid=user_id(conn,org_id,request)
             prefs=conn.execute("""
-              SELECT in_app,email FROM pipewatch.notification_preferences WHERE org_id=%s AND user_id=%s
+              SELECT in_app FROM pipewatch.notification_preferences WHERE org_id=%s AND user_id=%s
             """,(org_id,uid)).fetchone()
             rows=conn.execute("""
               SELECT n.id,n.state,n.created_at,n.sent_at,n.read_at,i.id AS incident_id,
@@ -61,20 +59,8 @@ def build_router(connection,signed_in,membership):
                 AND n.state IN ('sent','read')
               ORDER BY (n.state='sent') DESC,n.created_at DESC,n.id LIMIT 100
             """,(org_id,uid)).fetchall()
-            verified=conn.execute("SELECT email_verified_at IS NOT NULL AS verified FROM pipewatch.users WHERE id=%s",(uid,)).fetchone()["verified"]
-            emails=conn.execute("""
-              SELECT n.id,n.state,n.attempts,n.created_at,n.sent_at,i.pipeline_id,p.name AS pipeline_name,s.section_no,
-                    n.created_at<now()-interval '15 minutes' AS expired
-              FROM pipewatch.notifications n
-              JOIN pipewatch.incidents i ON i.org_id=n.org_id AND i.id=n.incident_id
-              JOIN pipewatch.pipelines p ON p.org_id=i.org_id AND p.id=i.pipeline_id
-              JOIN pipewatch.pipeline_sections s ON s.org_id=i.org_id AND s.pipeline_id=i.pipeline_id AND s.id=i.section_id
-              WHERE n.org_id=%s AND n.recipient_user_id=%s AND n.channel='email'
-              ORDER BY n.created_at DESC LIMIT 100
-            """,(org_id,uid)).fetchall()
             return {"unread":unread_count(conn,org_id,uid),"in_app":prefs["in_app"] if prefs else True,
-                    "email":prefs["email"] if prefs else False,"email_configured":v2_email.config() is not None,
-                    "email_verified":verified,"email_history":emails,"notifications":rows}
+                    "notifications":rows}
 
     @router.get("/unread")
     def unread(org_id:UUID,request:Request):
@@ -85,28 +71,11 @@ def build_router(connection,signed_in,membership):
     def preferences(org_id:UUID,data:Preferences,request:Request):
         with connection() as conn:
             uid=user_id(conn,org_id,request)
-            if data.email is True:
-                if v2_email.config() is None:
-                    raise HTTPException(409,"Email delivery is not configured yet.")
-                verified=conn.execute("SELECT email_verified_at IS NOT NULL AS verified FROM pipewatch.users WHERE id=%s",(uid,)).fetchone()
-                if not verified or not verified["verified"]:
-                    raise HTTPException(403,"A verified email address is required.")
-            if data.email is None:
-                conn.execute("""
-                  INSERT INTO pipewatch.notification_preferences(org_id,user_id,in_app) VALUES (%s,%s,%s)
-                  ON CONFLICT(org_id,user_id) DO UPDATE SET in_app=excluded.in_app
-                """,(org_id,uid,data.in_app))
-                return {"in_app":data.in_app}
             conn.execute("""
-              INSERT INTO pipewatch.notification_preferences(org_id,user_id,in_app,email) VALUES (%s,%s,%s,%s)
-              ON CONFLICT(org_id,user_id) DO UPDATE SET in_app=excluded.in_app,email=excluded.email
-            """,(org_id,uid,data.in_app,data.email))
-            if not data.email:
-                conn.execute("""
-                  UPDATE pipewatch.notifications SET state='failed'
-                  WHERE org_id=%s AND recipient_user_id=%s AND channel='email' AND state='pending' AND attempts=0
-                """,(org_id,uid))
-            return {"in_app":data.in_app,"email":data.email}
+              INSERT INTO pipewatch.notification_preferences(org_id,user_id,in_app) VALUES (%s,%s,%s)
+              ON CONFLICT(org_id,user_id) DO UPDATE SET in_app=excluded.in_app
+            """,(org_id,uid,data.in_app))
+            return {"in_app":data.in_app}
 
     @router.post("/read-all")
     def mark_all(org_id:UUID,request:Request):
