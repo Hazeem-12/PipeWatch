@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const state={org:null,items:[],selected:null,draft:null,map:null,ready:false,busy:false,serial:0};
+const state={org:null,items:[],selected:null,draft:null,map:null,ready:false,busy:false,serial:0,sim:null,simTimer:null,simBusy:false,simEpoch:0};
 const empty=()=>({type:"FeatureCollection",features:[]});
 function notice(text,error=false){$("notice").textContent=text;$("notice").classList.toggle("error",error);}
 function mapMessage(text){$("map-status").hidden=!text;$("map-status").textContent=text||"";}
@@ -10,6 +10,7 @@ async function api(path,method="GET",body){
   const data=await r.json();if(!r.ok)throw new Error(typeof data.detail==="string"?data.detail:"Check the entered data and route points.");return data;
 }
 const endpoint=(id="")=>"/organizations/"+state.org.id+"/pipelines"+(id?"/"+id:"");
+function controllable(){return state.org&&["admin","engineer","operator"].includes(state.org.role);}
 function editable(){return state.org&&["admin","engineer"].includes(state.org.role);}
 function roundCoord(x){return Math.round(x*1e6)/1e6;}
 function stationAt(i,points){return points.length>1&&(i===0||i===points.length-1)||points[i].station;}
@@ -28,12 +29,23 @@ function renderMap(){
   if(coords.length>1){
     L.polyline(coords,{color:"#fff",weight:9,opacity:1,interactive:false}).addTo(state.overlay);
     L.polyline(coords,{color:"#096c58",weight:5,opacity:1,interactive:false}).addTo(state.overlay);
+    if(!state.draft&&state.sim){
+      const stations=state.selected.stations;
+      for(const item of state.sim.sections){
+        if(!["suspected","confirmed"].includes(item.status))continue;
+        const a=stations[item.section_no-1]?.vertex_index,b=stations[item.section_no]?.vertex_index;
+        if(a==null||b==null)continue;
+        const color=item.status==="confirmed"?"#c12b3c":"#db8a12";
+        const section=L.polyline(coords.slice(a,b+1),{color,weight:8,opacity:1,interactive:true}).addTo(state.overlay);
+        section.bindTooltip(tooltipText("Section "+item.section_no+" · "+item.status+" · "+item.flow_loss_pct.toFixed(1)+"% flow loss"));
+      }
+    }
   }
   let seq=0;points.forEach((p,i)=>{
     const station=stationAt(i,points);if(station)seq++;
     const marker=L.circleMarker([p.lat,p.lon],{radius:station?7:4,color:station?"#fff":"#487f70",weight:2.5,fillColor:station?"#163e36":"#fff",fillOpacity:1,interactive:!state.draft});
     marker.addTo(state.overlay);
-    if(!state.draft)marker.bindTooltip(tooltipText(p.name||"Station "+seq));
+    if(!state.draft&&station){const r=state.sim?.readings.find(x=>x.sequence_no===seq);marker.bindTooltip(tooltipText((p.name||"Station "+seq)+(r?" · "+r.flow_m3_h.toFixed(1)+" m³/h · "+r.pressure_bar.toFixed(2)+" bar":"")));}
   });
 }
 async function basemap(map){
@@ -79,7 +91,7 @@ function initMap(){
 function fitRoute(){
   if(!state.ready)return;const p=routePoints();if(!p.length)return;
   if(p.length===1){state.map.setView([p[0].lat,p[0].lon],12);return;}
-  state.map.fitBounds(L.latLngBounds(p.map(x=>[x.lat,x.lon])),{padding:[55,55],maxZoom:17,animate:true});
+  state.map.fitBounds(L.latLngBounds(p.map(x=>[x.lat,x.lon])),{padding:[78,78],maxZoom:17,animate:true});
 }
 function renderList(){
   const list=$("pipeline-list");list.replaceChildren();
@@ -87,28 +99,28 @@ function renderList(){
   for(const p of state.items){const btn=document.createElement("button"),name=document.createElement("strong"),meta=document.createElement("span");btn.className="pipeline-card";btn.setAttribute("aria-pressed",String(state.selected?.id===p.id));name.textContent=p.name;meta.textContent=p.station_count+" stations · "+Number(p.length_km).toFixed(2)+" km";btn.append(name,meta);btn.onclick=()=>openPipeline(p.id);list.append(btn);}
 }
 async function loadOrg(org){
-  state.serial++;state.org=org;state.items=[];state.selected=null;state.draft=null;renderList();renderView();
+  stopSimulationView();state.serial++;state.org=org;state.items=[];state.selected=null;state.draft=null;renderList();renderView();
   $("new").disabled=$("example").disabled=true;const serial=state.serial;
   try{const items=await api(endpoint());if(serial!==state.serial)return;state.items=items;renderList();if(items.length)await openPipeline(items[0].id);}
   catch(e){if(serial===state.serial)notice(e.message,true);}finally{if(state.org?.id===org.id){$("new").disabled=$("example").disabled=!editable();}}
 }
 async function openPipeline(id){
   if(state.busy)return;if(state.draft&&!confirm("Discard unsaved route changes?"))return;
-  const serial=++state.serial;try{const p=await api(endpoint(id));if(serial!==state.serial)return;state.selected=p;state.draft=null;renderList();renderView();fitRoute();notice("");}catch(e){notice(e.message,true);}
+  stopSimulationView();const serial=++state.serial;try{const p=await api(endpoint(id));if(serial!==state.serial)return;state.selected=p;state.draft=null;renderList();renderView();fitRoute();notice("");loadSimulation();}catch(e){notice(e.message,true);}
 }
 function renderView(){
   $("editor").hidden=!state.draft;$("details").hidden=!!state.draft||!state.selected;
   $("map-title").textContent=state.draft?state.draft.name||"New pipeline":state.selected?.name||"Your network";
   $("map-subtitle").textContent=state.draft?"Draw and review the route before saving.":state.selected?.description||"Choose a pipeline or create a new route.";
-  $("edit").hidden=!editable();
+  $("edit").hidden=!editable()||!!state.sim?.initialized;
   const rows=$("station-rows");rows.replaceChildren();
-  if(state.selected&&!state.draft){for(const s of state.selected.stations){const tr=document.createElement("tr");for(const v of [s.name,s.station_code,s.latitude.toFixed(6),s.longitude.toFixed(6)]){const td=document.createElement("td");td.textContent=v;tr.append(td);}rows.append(tr);}}
+  if(state.selected&&!state.draft){for(const s of state.selected.stations){const tr=document.createElement("tr");for(const v of [s.name,s.station_code,s.latitude.toFixed(6),s.longitude.toFixed(6),...readingCells(s)]){const td=document.createElement("td");td.textContent=v;tr.append(td);}rows.append(tr);}}
   if(state.ready){state.map.getContainer().style.cursor=state.draft?"crosshair":"";if(state.draft)mapMessage("Click anywhere on the map to add route points.");}
-  renderMap();
+  renderMap();renderSimulation();
 }
 function startDraft(sample=false,existing=false){
   if(!editable()||state.busy)return;if(state.draft&&!confirm("Discard unsaved route changes?"))return;
-  const p=existing?state.selected:null;
+  const p=existing?state.selected:null;stopSimulationView();
   // Fictional route for learning, not a real pipeline location.
   const samplePoints=[[3.82,7.32],[3.86,7.35],[3.9,7.38],[3.94,7.41],[3.98,7.45]];
   state.draft={id:p?.id||null,revision:p?.updated_at,requiredCount:p?.stations.length||null,name:p?.name||(sample?"Sample training pipeline":""),description:p?.description||(sample?"Illustrative fictional route. No real petroleum assets.":""),points:p?routePoints().map(x=>({...x})):sample?samplePoints.map(([lon,lat],i)=>({lon,lat,station:true,name:"Station "+(i+1)})):[]};
@@ -145,12 +157,87 @@ async function save(e){
   const payload={name:$("name").value,description:$("description").value,coordinates:p.map(v=>[v.lon,v.lat]),stations};
   if(d.id)payload.revision=d.revision;
   state.busy=true;$("save").disabled=true;$("org").disabled=true;
-  try{const data=await api(endpoint(d.id||""),d.id?"PUT":"POST",payload);state.selected=data;state.draft=null;const summary={...data,station_count:data.stations.length};state.items=state.items.some(x=>x.id===data.id)?state.items.map(x=>x.id===data.id?summary:x):[...state.items,summary];renderList();renderView();fitRoute();notice("Pipeline saved to your private workspace.");}
+  try{const data=await api(endpoint(d.id||""),d.id?"PUT":"POST",payload);stopSimulationView();state.selected=data;state.draft=null;const summary={...data,station_count:data.stations.length};state.items=state.items.some(x=>x.id===data.id)?state.items.map(x=>x.id===data.id?summary:x):[...state.items,summary];renderList();renderView();fitRoute();notice("Pipeline saved to your private workspace.");loadSimulation();}
   catch(e){notice(e.message,true);}
   finally{state.busy=false;$("save").disabled=false;$("org").disabled=false;}
 }
+function readingCells(s){
+  const r=state.sim?.readings.find(x=>x.station_id===s.id);
+  return r?[r.flow_m3_h.toFixed(2),r.pressure_bar.toFixed(2),r.temperature_c.toFixed(1)]:["—","—","—"];
+}
+function stopSimulationView(){
+  clearTimeout(state.simTimer);state.simTimer=null;state.sim=null;state.simEpoch++;state.simBusy=false;
+}
+function simPath(){return endpoint(state.selected.id)+"/simulation";}
+function textCell(tr,val){const td=document.createElement("td");td.textContent=val;tr.append(td);return td;}
+function renderSimulation(){
+  const visible=!!state.selected&&!state.draft;
+  $("sim-panel").hidden=!visible;$("sim-detail").hidden=!visible;$("incident-panel").hidden=!visible;
+  $("monitor-status").textContent=state.draft||!state.selected?"Not started":state.sim?.running?"Simulating":state.sim?.initialized?"Paused":"Not started";
+  if(!visible)return;
+  const s=state.sim,can=controllable()&&!state.simBusy&&!!s;
+  $("sim-start").disabled=!can||s.running;
+  $("sim-pause").disabled=!can||!s.running;
+  $("sim-section").disabled=!can||!s.running||s.fault!==null;
+  $("sim-inject").disabled=!can||!s.running||s.fault!==null;
+  $("sim-clear").disabled=!can||s.fault===null;
+  $("sim-start").textContent=s?.initialized?"Resume simulation":"Start simulation";
+  $("sim-badge").textContent=s?.running?"Running":s?.initialized?"Paused":"Ready";
+  $("sim-badge").classList.toggle("running",!!s?.running);
+  $("sim-info").textContent=s?.running?"Server samples approximately every 2 seconds while this map is open. Simulation only.":s?.pause_reason==="run_limit"?"Run limit reached. Resume to continue the free-tier simulation.":s?.pause_reason==="idle"?"Paused after inactivity. Resume when ready.":"Synthetic sensor readings only. No real equipment is connected.";
+  if(!s){$("sim-alert").textContent="Loading simulation…";return;}
+  const previous=$("sim-section").value;
+  $("sim-section").replaceChildren();
+  for(const item of s.sections){const option=document.createElement("option");option.value=item.section_no;option.textContent="Section "+item.section_no+" · "+item.upstream+" → "+item.downstream;$("sim-section").append(option);}
+  if(s.sections.some(x=>String(x.section_no)===previous))$("sim-section").value=previous;
+  const confirmed=s.sections.find(x=>x.status==="confirmed"),suspected=s.sections.find(x=>x.status==="suspected");
+  const alert=$("sim-alert");alert.className="sim-alert"+(confirmed?" alert-confirmed":suspected?" alert-suspected":"");
+  alert.textContent=confirmed?"Confirmed simulated leak: section "+confirmed.section_no+" · "+confirmed.flow_loss_pct.toFixed(1)+"% flow loss":suspected?"Suspected simulated leak: section "+suspected.section_no+" · "+suspected.streak+"/3 consecutive readings":s.fault!==null?"Simulated fault injected. Waiting for the next reading.":s.initialized?"Latest readings: no leak detected.":"Start the simulation to view sensor readings.";
+  if(!s.running&&s.initialized)alert.textContent+=" (Last recorded state; paused.)";
+  $("sample-time").textContent=s.last_sample_at?"Last sample "+new Date(s.last_sample_at).toLocaleTimeString():"No samples yet";
+  const sectionRows=$("section-rows");sectionRows.replaceChildren();
+  for(const x of s.sections){const tr=document.createElement("tr");textCell(tr,"Section "+x.section_no+" · "+x.upstream+" → "+x.downstream);const td=textCell(tr,x.status);td.className="section-status "+x.status;textCell(tr,x.flow_loss_pct==null?"—":x.flow_loss_pct.toFixed(2)+"%");textCell(tr,x.pressure_deficit_bar==null?"—":x.pressure_deficit_bar.toFixed(2)+" bar");textCell(tr,x.streak+" / 3");sectionRows.append(tr);}
+  const list=$("incident-list");list.replaceChildren();const open=s.incidents.filter(x=>x.state!=="resolved").length;$("incident-count").textContent=open+" open · "+s.incidents.length+" recent";
+  if(!s.incidents.length){const p=document.createElement("p");p.className="subtle";p.textContent="No confirmed simulated incidents yet.";list.append(p);}
+  for(const x of s.incidents){
+    const row=document.createElement("div");row.className="incident-card";
+    const col=document.createElement("div"),title=document.createElement("strong"),meta=document.createElement("p"),time=document.createElement("p");
+    title.textContent="Section "+x.section_no+" · "+(x.state==="resolved"?"Resolved":"Confirmed leak");
+    meta.textContent=x.flow_loss_pct.toFixed(2)+"% flow loss · "+x.pressure_deficit_bar.toFixed(2)+" bar deficit · "+x.estimated_loss_m3.toFixed(3)+" m³ estimated loss";
+    time.textContent=new Date(x.detected_at).toLocaleString()+" · Simulation";meta.className=time.className="subtle";col.append(title,meta,time);row.append(col);
+    if(x.state!=="resolved"){const btn=document.createElement("button");btn.className="secondary";btn.textContent="Resolve";btn.disabled=!can||s.fault===x.section_no;btn.onclick=()=>simAction("/incidents/"+x.id+"/resolve",null,true);row.append(btn);}
+    list.append(row);
+  }
+}
+function scheduleSimulation(){
+  clearTimeout(state.simTimer);state.simTimer=null;
+  if(!state.selected||state.draft||document.hidden||!state.sim?.running||state.simBusy)return;
+  const delay=controllable()?2200:5000;
+  state.simTimer=setTimeout(()=>loadSimulation(controllable()),delay);
+}
+async function loadSimulation(tick=false){
+  if(!state.selected||state.draft||state.simBusy)return;
+  const epoch=state.simEpoch;state.simBusy=true;
+  try{
+    const data=await api(simPath()+(tick?"/tick":""),tick?"POST":"GET");
+    if(epoch!==state.simEpoch)return;state.sim=data;
+  }catch(e){if(epoch===state.simEpoch)notice("Simulation: "+e.message,true);}
+  finally{if(epoch===state.simEpoch){state.simBusy=false;renderView();scheduleSimulation();}}
+}
+async function simAction(action,body,incident=false){
+  if(state.simBusy||!state.selected||state.draft)return;
+  clearTimeout(state.simTimer);const epoch=state.simEpoch;state.simBusy=true;renderSimulation();
+  try{const path=incident?endpoint(state.selected.id)+action:simPath()+action;const data=await api(path,"POST",body);if(epoch!==state.simEpoch)return;state.sim=data;notice("");}
+  catch(e){if(epoch===state.simEpoch)notice(e.message,true);}
+  finally{if(epoch===state.simEpoch){state.simBusy=false;renderView();scheduleSimulation();}}
+}
+$("sim-start").onclick=()=>simAction("/start");
+$("sim-pause").onclick=()=>simAction("/pause");
+$("sim-inject").onclick=()=>simAction("/leak",{section:Number($("sim-section").value)});
+$("sim-clear").onclick=()=>simAction("/clear");
+document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(state.simTimer);}else if(state.selected&&!state.draft)loadSimulation();});
 $("new").onclick=()=>startDraft();$("example").onclick=()=>startDraft(true);$("edit").onclick=()=>startDraft(false,true);
-$("cancel").onclick=()=>{if(state.busy)return;state.draft=null;renderView();fitRoute();notice("");};
+$("cancel").onclick=()=>{if(state.busy)return;state.draft=null;renderView();fitRoute();notice("");loadSimulation();};
 $("add-coordinate").onclick=()=>{if(!$("lat").value||!$("lon").value){notice("Enter both coordinates.",true);return;}addPoint(Number($("lat").value),Number($("lon").value));$("lat").value=$("lon").value="";};
 $("undo").onclick=()=>{if(state.draft&&!state.busy){state.draft.points.pop();renderVertices();renderMap();}};
 $("fit").onclick=fitRoute;$("pipeline-form").onsubmit=save;
