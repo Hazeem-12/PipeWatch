@@ -427,3 +427,7 @@ def leaflet_style():
 @app.get("/protomaps-leaflet.js", include_in_schema=False)
 def protomaps_script():
     return FileResponse(_LOGIN_DIR / "vendor" / "protomaps-leaflet.js", media_type="application/javascript")
+
+
+from . import v2_simulation
+app.include_router(v2_simulation.build_router(connection, signed_in, org_membership, audit))
