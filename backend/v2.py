@@ -447,3 +447,25 @@ def notifications_page():
 @app.get("/v2-notifications.js", include_in_schema=False)
 def notifications_script():
     return FileResponse(_LOGIN_DIR / "notifications.js", media_type="application/javascript")
+
+
+from . import v2_ai
+app.include_router(v2_ai.build_router(connection, signed_in, org_membership, audit))
+
+
+@app.get("/assistant", include_in_schema=False)
+def assistant_page():
+    return FileResponse(_LOGIN_DIR / "assistant.html",headers={
+        "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "Referrer-Policy":"no-referrer",
+    })
+
+
+@app.get("/v2-assistant.js", include_in_schema=False)
+def assistant_script():
+    return FileResponse(_LOGIN_DIR / "assistant.js",media_type="application/javascript")
+
+
+@app.get("/v2-assistant.css", include_in_schema=False)
+def assistant_style():
+    return FileResponse(_LOGIN_DIR / "assistant.css",media_type="text/css")
