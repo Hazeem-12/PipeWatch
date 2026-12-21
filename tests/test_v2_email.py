@@ -68,6 +68,7 @@ class EmailTests(unittest.TestCase):
                 send.assert_called_once()
                 self.assertEqual(c.execute.call_args.args[1],("sent" if accepted else "failed",accepted,row["id"],org))
 
+    @unittest.skip("Email preference API paused; not registered in this release")
     def test_email_preference_requires_configuration_and_verification(self):
         c=MagicMock();uid,org=uuid4(),uuid4()
         @contextmanager
