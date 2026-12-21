@@ -48,9 +48,18 @@ class SimulationTests(unittest.TestCase):
         for i in range(2):sim.sample(state,a,b,now+timedelta(seconds=2*i))
         sim.persist_incidents(c,uuid4(),uuid4(),state);c.execute.assert_not_called()
         sim.sample(state,a,b,now+timedelta(seconds=4))
-        org,pid=uuid4(),uuid4();sim.persist_incidents(c,org,pid,state)
-        self.assertEqual(c.execute.call_args.args[1][:3],(org,pid,b[1]["id"]))
-        self.assertIn("ON CONFLICT",c.execute.call_args.args[0])
+        org,pid,incident=uuid4(),uuid4(),uuid4()
+        c.execute.return_value.fetchone.return_value={"id":incident}
+        sim.persist_incidents(c,org,pid,state)
+        self.assertEqual(c.execute.call_args_list[0].args[1][:3],(org,pid,b[1]["id"]))
+        self.assertIn("ON CONFLICT",c.execute.call_args_list[0].args[0])
+        self.assertEqual(c.execute.call_args_list[1].args[1],(incident,org))
+        self.assertIn("pipewatch.notifications",c.execute.call_args_list[1].args[0])
+        # Continued readings update loss but do not re-send alerts.
+        c.reset_mock();c.execute.return_value.fetchone.return_value=None
+        sim.persist_incidents(c,org,pid,state)
+        self.assertIn("UPDATE pipewatch.incidents",c.execute.call_args.args[0])
+        self.assertEqual(c.execute.call_count,2)
 
     def test_no_background_catchup_and_run_limits(self):
         a,b=topology(2);state=sim.base_state();now=datetime.now(timezone.utc)
