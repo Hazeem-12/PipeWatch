@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import logging
+import ssl
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -26,7 +28,23 @@ def connection():
     """Bound each request to one transaction; pooled Neon endpoint is recommended."""
     url = database_url()
     local = urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
-    kwargs = {} if local else {"sslmode": "verify-full", "sslrootcert": "system"}
-    with psycopg.connect(url, row_factory=dict_row, connect_timeout=8,
-                         prepare_threshold=None, **kwargs) as conn:
-        yield conn
+    kwargs = {} if local else {"sslmode": "verify-full", "sslrootcert": ssl.get_default_verify_paths().cafile or "/etc/ssl/certs/ca-certificates.crt"}
+    try:
+        with psycopg.connect(url, row_factory=dict_row, connect_timeout=15,
+                             prepare_threshold=None, **kwargs) as conn:
+            yield conn
+    except psycopg.Error as exc:
+        # Classify diagnostics without logging the URI, password or SQL payload.
+        msg = str(exc).lower()
+        categories = {
+            "certificate": ("certificate", "sslrootcert", "ssl error", "sslmode"),
+            "authentication": ("password authentication", "authentication failed", "role", "sasl", "scram", "channel binding"),
+            "dns": ("translate host", "name resolution", "name or service not known"),
+            "network": ("timeout", "timed out", "network is unreachable", "connection refused"),
+            "permission": ("permission denied", "insufficient privilege"),
+            "database": ("database does not exist", "relation", "schema"),
+        }
+        reason = next((name for name, words in categories.items() if any(word in msg for word in words)), "other")
+        logging.getLogger("uvicorn.error").warning("PipeWatch v2 database diagnostic: %s / %s / SQLSTATE %s",
+                                                  type(exc).__name__, reason, exc.sqlstate or "none")
+        raise
