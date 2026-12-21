@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let org=null,busy=false,orgs=[];
+let org=null,busy=false,orgs=[],emailAvailable=false;
 const params=new URLSearchParams(location.search);
 const show=(message,error=false)=>{$("status").textContent=message;$("status").classList.toggle("error",error);};
 const path=()=>"/organizations/"+org.id+"/notifications";
@@ -14,6 +14,21 @@ function element(tag,text,className){
 }
 function render(data){
   $("unread").textContent=data.unread;$("enabled").checked=data.in_app;
+  emailAvailable=data.email_configured&&data.email_verified;
+  $("email-enabled").checked=!!data.email;
+  $("email-note").textContent=!data.email_configured?"Email provider setup is pending.":!data.email_verified?"Requires a verified email address (Google sign in).":"Opt in to receive simulated incident emails at your verified account address. Brevo processes delivery.";
+  $("channel").textContent=data.email&&emailAvailable?(data.in_app?"In app + email":"Email"):data.in_app?"In app":"None enabled";
+  $("channel-note").textContent=data.email_configured?"Email delivery is best effort.":"Email setup pending";
+  const history=$("email-history");history.replaceChildren();
+  $("email-status").textContent=data.email_history.length?"Accepted means the provider accepted the email, not proof of inbox delivery.":"No email submissions yet.";
+  for(const n of data.email_history){
+    const status=n.state==="sent"?"Accepted by email provider":n.state==="failed"||n.expired?"Not confirmed / not sent":n.attempts?"Submitting or unconfirmed":"Queued";
+    const card=element("article","","alert-card");
+    const body=element("div","","alert-content");
+    body.append(element("h4",n.pipeline_name+" · Section "+n.section_no),element("p",status,"subtle"),
+      element("p",new Date(n.created_at).toLocaleString(),"subtle"));
+    card.append(body);history.append(card);
+  }
   $("read-all").disabled=!data.unread;
   const host=$("notifications");host.replaceChildren();
   show(data.notifications.length?"Showing up to 100 recent alerts. Unread alerts appear first.":"You're all caught up. New confirmed simulated leaks will appear here.");
@@ -32,17 +47,17 @@ function render(data){
   }
 }
 async function refresh(){
-  if(!org||busy)return;busy=true;$("refresh").disabled=true;$("enabled").disabled=true;
+  if(!org||busy)return;busy=true;$("refresh").disabled=true;$("enabled").disabled=$("email-enabled").disabled=true;
   try{render(await api(path()));}
   catch(e){show(e.message,true);}
-  finally{busy=false;$("refresh").disabled=$("enabled").disabled=false;}
+  finally{busy=false;$("refresh").disabled=$("enabled").disabled=false;$("email-enabled").disabled=!emailAvailable&&!$("email-enabled").checked;}
 }
 async function action(suffix,body){
   if(!org||busy)return;
-  busy=true;$("read-all").disabled=$("enabled").disabled=$("refresh").disabled=true;
+  busy=true;$("read-all").disabled=$("enabled").disabled=$("refresh").disabled=$("email-enabled").disabled=true;
   try{await api(path()+suffix,"POST",body);render(await api(path()));}
   catch(e){show(e.message,true);}
-  finally{busy=false;$("enabled").disabled=$("refresh").disabled=false;}
+  finally{busy=false;$("enabled").disabled=$("refresh").disabled=false;$("email-enabled").disabled=!emailAvailable&&!$("email-enabled").checked;}
 }
 function selectOrg(){
   if(busy){$("org").value=org.id;return;}
@@ -54,6 +69,7 @@ function selectOrg(){
 }
 $("refresh").onclick=refresh;$("read-all").onclick=()=>action("/read-all");
 $("enabled").onchange=()=>action("/preferences",{in_app:$("enabled").checked});
+$("email-enabled").onchange=()=>action("/preferences",{in_app:$("enabled").checked,email:$("email-enabled").checked});
 $("org").onchange=selectOrg;
 $("signout").onclick=async()=>{try{await api("/auth/logout","POST");location.assign("/");}catch(e){show(e.message,true);}};
 setInterval(()=>{if(!document.hidden)refresh();},15000);
