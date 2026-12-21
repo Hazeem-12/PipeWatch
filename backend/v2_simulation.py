@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 
 from .v2_maps import pipe_row
+from .v2_notifications import deliver_in_app
 
 INTERVAL = 2
 IDLE_SECONDS = 30
@@ -121,13 +122,21 @@ def persist_incidents(conn,org,pid,state):
     # The unique active-section index plus pipeline row lock prevent duplicate events.
     for item in state["sections"]:
         if item["status"]!="confirmed":continue
-        conn.execute("""
+        new_incident=conn.execute("""
           INSERT INTO pipewatch.incidents
           (org_id,pipeline_id,section_id,source,flow_loss_pct,pressure_deficit_bar,estimated_loss_m3)
           VALUES (%s,%s,%s,'simulation',%s,%s,%s)
           ON CONFLICT (org_id,pipeline_id,section_id) WHERE state IN ('open','acknowledged')
-          DO UPDATE SET estimated_loss_m3=GREATEST(pipewatch.incidents.estimated_loss_m3,EXCLUDED.estimated_loss_m3)
-        """,(org,pid,UUID(item["id"]),item["flow_loss_pct"],item["pressure_deficit_bar"],item["estimated_loss_m3"]))
+          DO NOTHING RETURNING id
+        """,(org,pid,UUID(item["id"]),item["flow_loss_pct"],item["pressure_deficit_bar"],item["estimated_loss_m3"])).fetchone()
+        if new_incident:
+            deliver_in_app(conn,org,new_incident["id"])
+        else:
+            conn.execute("""
+              UPDATE pipewatch.incidents SET estimated_loss_m3=GREATEST(estimated_loss_m3,%s)
+              WHERE org_id=%s AND pipeline_id=%s AND section_id=%s
+              AND state IN ('open','acknowledged') AND source='simulation'
+            """,(item["estimated_loss_m3"],org,pid,UUID(item["id"])))
 
 
 def snapshot(conn,org,pid,state,stations,sections,now):
