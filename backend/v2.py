@@ -18,11 +18,13 @@ from uuid import UUID
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
 
 from .v2_db import connection
+from . import v2_google
+from pathlib import Path
 
 app = FastAPI(title="PipeWatch 2.0 API", version="2.0.0-dev")
 SESSION_SECONDS = 24 * 60 * 60
@@ -284,3 +286,107 @@ def members(org_id: UUID, request: Request):
           FROM pipewatch.memberships m JOIN pipewatch.users u ON u.id=m.user_id
           WHERE m.org_id=%s ORDER BY m.created_at,u.id
         """, (org_id,)).fetchall()
+
+
+
+# Google OIDC integration, isolated to the development API.
+OAUTH_COOKIE = "__Host-pipewatch2_oauth" if PUBLIC else "pipewatch2_oauth"
+
+
+def google_account(conn, claims):
+    """Find by immutable Google subject. Never attach to an existing email account."""
+    subject = claims["sub"]
+    email = claims["email"].strip().lower()
+    if len(email) > 320 or not EMAIL_RE.fullmatch(email):
+        raise v2_google.OAuthError("Invalid account email")
+    conn.execute("SELECT pg_advisory_xact_lock(882103821)")
+    user = conn.execute("""
+      SELECT id,display_name,email,email_verified_at FROM pipewatch.users
+      WHERE google_subject=%s
+    """, (subject,)).fetchone()
+    if user:
+        return user
+    if conn.execute("SELECT id FROM pipewatch.users WHERE lower(email)=%s", (email,)).fetchone():
+        # Email is NOT an authentication factor for linking existing accounts.
+        raise HTTPException(409, "Use your existing email login. Google account linking is not available yet.")
+    if conn.execute("SELECT count(*) AS n FROM pipewatch.users").fetchone()["n"] >= 100:
+        raise HTTPException(503, "Development account limit reached.")
+    raw_name = claims.get("name")
+    name = (raw_name.strip()[:100] if isinstance(raw_name, str) else "") or "PipeWatch user"
+    org_name = (name + " workspace")[:100]
+    user = conn.execute("""
+      INSERT INTO pipewatch.users(email,display_name,google_subject,email_verified_at)
+      VALUES (%s,%s,%s,now()) RETURNING id,display_name,email,email_verified_at
+    """, (email,name,subject)).fetchone()
+    create_organization(conn,user["id"],org_name)
+    return user
+
+
+@app.get("/api/v2/auth/config")
+def auth_config():
+    return {"google_enabled": v2_google.config() is not None}
+
+
+@app.get("/api/v2/auth/google/start")
+def google_start(request: Request):
+    cfg = v2_google.config()
+    if cfg is None:
+        raise HTTPException(503, "Google sign in is not configured.")
+    rate_limit(request)
+    url, cookie = v2_google.begin(cfg)
+    response = RedirectResponse(url, status_code=303, headers={"Referrer-Policy": "no-referrer"})
+    response.set_cookie(OAUTH_COOKIE, cookie, max_age=v2_google.MAX_AGE, httponly=True,
+                        secure=PUBLIC, samesite="lax", path="/")
+    return response
+
+
+def oauth_return(result="ok"):
+    response = RedirectResponse("/?auth=" + result, status_code=303,
+                                headers={"Referrer-Policy": "no-referrer"})
+    response.delete_cookie(OAUTH_COOKIE, path="/", secure=PUBLIC, httponly=True, samesite="lax")
+    return response
+
+
+@app.get("/api/v2/auth/google/callback")
+def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    cfg = v2_google.config()
+    if cfg is None:
+        return oauth_return("unavailable")
+    try:
+        rate_limit(request)
+        ctx = v2_google.validate_context(request.cookies.get(OAUTH_COOKIE), state, cfg[1])
+        if error:
+            return oauth_return("cancelled")
+        claims = v2_google.exchange(cfg, code, ctx)
+        response = oauth_return()
+        with connection() as conn:
+            user = google_account(conn, claims)
+            set_session(conn, response, user["id"])
+        return response
+    except v2_google.OAuthError:
+        return oauth_return("failed")
+    except HTTPException as exc:
+        return oauth_return("existing" if exc.status_code == 409 else "unavailable")
+    except psycopg.Error:
+        return oauth_return("unavailable")
+
+
+_LOGIN_DIR = Path(__file__).parent / "v2_web"
+
+
+@app.get("/", include_in_schema=False)
+def staging_login():
+    return FileResponse(_LOGIN_DIR / "index.html", headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "Referrer-Policy": "no-referrer",
+    })
+
+
+@app.get("/v2-login.js", include_in_schema=False)
+def staging_login_script():
+    return FileResponse(_LOGIN_DIR / "login.js", media_type="application/javascript")
+
+
+@app.get("/v2-login.css", include_in_schema=False)
+def staging_login_style():
+    return FileResponse(_LOGIN_DIR / "login.css", media_type="text/css")
