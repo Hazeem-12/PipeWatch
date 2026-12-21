@@ -21,10 +21,20 @@
   </aside>
   <section class="canvas">
     <div class="map-heading"><div><p class="eyebrow">GEOGRAPHICAL OVERVIEW</p><h2 id="map-title">Your network</h2><p id="map-subtitle" class="subtle">Choose a pipeline or create a new route.</p></div><button id="fit" class="secondary" disabled>Fit route</button></div>
-    <div class="metrics"><div><span>Length</span><strong id="length">—</strong></div><div><span>Stations</span><strong id="station-count">0</strong></div><div><span>Sections</span><strong id="sections">0</strong></div><div><span>Monitoring</span><strong class="status-text">Not connected</strong></div></div>
-    <div class="map-wrap"><div id="map" aria-label="Interactive geographical pipeline map"></div><div id="map-status" class="map-status" role="status">Loading basemap…</div><div class="legend"><span><i class="line"></i> Pipeline</span><span><i class="station"></i> Station</span><span><i class="point"></i> Route vertex</span></div></div>
+    <div class="metrics"><div><span>Length</span><strong id="length">—</strong></div><div><span>Stations</span><strong id="station-count">0</strong></div><div><span>Sections</span><strong id="sections">0</strong></div><div><span>Monitoring</span><strong class="status-text" id="monitor-status">Not started</strong></div></div>
+    <div id="sim-panel" class="sim-panel" hidden>
+      <div class="sim-heading"><div><h3>Leak detection simulation</h3><p class="subtle" id="sim-info">Simulated sensor readings only. No real equipment is connected.</p></div><span class="sim-badge" id="sim-badge">Ready</span></div>
+      <div class="sim-controls"><button id="sim-start">Start simulation</button><button class="secondary" id="sim-pause" disabled>Pause</button><label class="sim-select">Leak section<select id="sim-section" aria-label="Leak section"></select></label><button class="inject" id="sim-inject" disabled>Inject simulated leak</button><button class="secondary" id="sim-clear" disabled>Clear leak</button></div>
+      <div id="sim-alert" class="sim-alert" role="status">Start the simulation to view sensor readings.</div>
+    </div>
+    <div class="map-wrap"><div id="map" aria-label="Interactive geographical pipeline map"></div><div id="map-status" class="map-status" role="status">Loading basemap…</div><div class="legend"><span><i class="line"></i> Normal route</span><span><i class="line suspected"></i> Suspected</span><span><i class="line confirmed"></i> Confirmed</span><span><i class="station"></i> Station</span><span><i class="point"></i> Route vertex</span></div></div>
     <div class="map-footer"><span>Basemap: <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · © OpenMapTiles</span><span>Coordinates are WGS84. Not for operational routing.</span></div>
-    <div class="details" id="details" hidden><div class="section-head"><h3>Station register</h3><button class="secondary" id="edit">Edit route</button></div><div class="table-scroll"><table><thead><tr><th>Station</th><th>Code</th><th>Latitude</th><th>Longitude</th></tr></thead><tbody id="station-rows"></tbody></table></div></div>
+    <div class="details" id="details" hidden><div class="section-head"><h3>Station register</h3><button class="secondary" id="edit">Edit route</button></div><div class="table-scroll"><table><thead><tr><th>Station</th><th>Code</th><th>Latitude</th><th>Longitude</th><th>Flow (m³/h)</th><th>Pressure (bar)</th><th>Temp (°C)</th></tr></thead><tbody id="station-rows"></tbody></table></div></div>
+    <div class="details" id="sim-detail" hidden>
+      <div class="section-head"><h3>Section readings</h3><span id="sample-time" class="subtle"></span></div>
+      <div class="table-scroll"><table><thead><tr><th>Section</th><th>Status</th><th>Flow loss</th><th>Pressure deficit</th><th>Consecutive samples</th></tr></thead><tbody id="section-rows"></tbody></table></div>
+    </div>
+    <div class="details" id="incident-panel" hidden><div class="section-head"><h3>Simulated incidents</h3><span id="incident-count" class="subtle"></span></div><div id="incident-list" class="incident-list"></div></div>
     <p id="notice" role="status" aria-live="polite"></p>
   </section>
 </main>
