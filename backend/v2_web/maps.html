@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PipeWatch 2.0 | Pipeline maps</title><link rel="stylesheet" href="/maplibre-gl.css"><link rel="stylesheet" href="/v2-maps.css"><script src="/maplibre-gl.js" defer></script><script src="/v2-maps.js" defer></script></head>
+<body>
+<header class="topbar"><a class="brand" href="/"><span class="brandmark">PW</span><span>PIPEWATCH <small>2.0</small></span></a><nav><a href="/">Workspace</a><span aria-current="page">Pipeline maps</span></nav><span class="environment">SIMULATION / DEV</span><button id="signout" class="quiet">Sign out</button></header>
+<main>
+  <aside class="sidebar">
+    <div class="side-head"><p class="eyebrow">NETWORK MANAGEMENT</p><h1>Pipeline maps</h1><p class="subtle">Create and visualize your own pipeline network.</p><label>Organization<select id="org" disabled><option>Loading workspace…</option></select></label></div>
+    <div class="actions"><button id="new" disabled>+ New pipeline</button><button id="example" class="secondary" disabled>Load sample</button></div>
+    <div id="list-status" class="subtle" role="status">Loading pipelines…</div><div id="pipeline-list" class="pipeline-list"></div>
+    <div id="editor" hidden>
+      <div class="section-head"><h2 id="editor-title">New pipeline</h2><button id="cancel" class="quiet">Cancel</button></div>
+      <form id="pipeline-form"><label>Pipeline name<input id="name" name="name" required minlength="2" maxlength="120" placeholder="e.g. Training pipeline"></label><label>Description (optional)<textarea id="description" rows="2" maxlength="1000" placeholder="Site, purpose or reference"></textarea></label>
+      <div class="instructions">Click the map to add route points, or enter coordinates below. First and last points are stations automatically.</div>
+      <div class="coordinates"><label>Latitude<input type="number" id="lat" min="-85" max="85" step="any" placeholder="7.38"></label><label>Longitude<input type="number" id="lon" min="-180" max="180" step="any" placeholder="3.90"></label></div>
+      <button id="add-coordinate" class="secondary" type="button">Add coordinates</button>
+      <div class="section-head"><h3>Route points <span id="point-count">0</span></h3><button id="undo" type="button" class="quiet">Undo last</button></div>
+      <div id="vertices" class="vertices"></div><p class="subtle" id="edit-note"></p>
+      <button id="save" type="submit">Save pipeline</button></form>
+    </div>
+    <div class="side-footer"><span class="dot"></span> Private organization data</div>
+  </aside>
+  <section class="canvas">
+    <div class="map-heading"><div><p class="eyebrow">GEOGRAPHICAL OVERVIEW</p><h2 id="map-title">Your network</h2><p id="map-subtitle" class="subtle">Choose a pipeline or create a new route.</p></div><button id="fit" class="secondary" disabled>Fit route</button></div>
+    <div class="metrics"><div><span>Length</span><strong id="length">—</strong></div><div><span>Stations</span><strong id="station-count">0</strong></div><div><span>Sections</span><strong id="sections">0</strong></div><div><span>Monitoring</span><strong class="status-text">Not connected</strong></div></div>
+    <div class="map-wrap"><div id="map" aria-label="Interactive geographical pipeline map"></div><div id="map-status" class="map-status" role="status">Loading basemap…</div><div class="legend"><span><i class="line"></i> Pipeline</span><span><i class="station"></i> Station</span><span><i class="point"></i> Route vertex</span></div></div>
+    <div class="map-footer"><span>Basemap: <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · © OpenMapTiles</span><span>Coordinates are WGS84. Not for operational routing.</span></div>
+    <div class="details" id="details" hidden><div class="section-head"><h3>Station register</h3><button class="secondary" id="edit">Edit route</button></div><div class="table-scroll"><table><thead><tr><th>Station</th><th>Code</th><th>Latitude</th><th>Longitude</th></tr></thead><tbody id="station-rows"></tbody></table></div></div>
+    <p id="notice" role="status" aria-live="polite"></p>
+  </section>
+</main>
+</body></html>
