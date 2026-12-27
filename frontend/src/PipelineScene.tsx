@@ -5,15 +5,15 @@ import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.j
 import {Box,Focus,Layers3,Maximize,Minimize,RotateCcw} from 'lucide-react';
 import type {Simulation} from './types';
 
-type Props={simulation:Simulation|null;selected:number;onSelect:(i:number)=>void};
+type Props={simulation:Simulation|null;selected:number;onSelect:(i:number)=>void;initialQuality?:"standard"|"low"};
 const X=[-12,-6,0,6,12];
 const clamp=(x:number,a:number,b:number)=>Math.min(b,Math.max(a,x));
 
-export default function PipelineScene({simulation,selected,onSelect}:Props){
+export default function PipelineScene({simulation,selected,onSelect,initialQuality="standard"}:Props){
  const mount=useRef<HTMLDivElement>(null),labelRoot=useRef<HTMLDivElement>(null);
  const state=useRef({simulation,selected,cutaway:false,quality:'standard'});
  const reset=useRef<()=>void>(()=>{});
- const [cutaway,setCutaway]=useState(false),[quality,setQuality]=useState('standard'),[expanded,setExpanded]=useState(false),[failed,setFailed]=useState(false);
+ const [cutaway,setCutaway]=useState(false),[quality,setQuality]=useState<string>(initialQuality),[expanded,setExpanded]=useState(false),[failed,setFailed]=useState(false);
  state.current={simulation,selected,cutaway,quality};
  useEffect(()=>{
   if(!mount.current||!labelRoot.current)return;

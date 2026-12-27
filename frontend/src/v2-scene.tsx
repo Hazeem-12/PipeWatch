@@ -14,6 +14,6 @@ function App(){
  const onSelect=useCallback((n:number)=>{setSelected(n);window.dispatchEvent(new CustomEvent('pw-station-select',{detail:n}));},[]);
  useEffect(()=>{const listener=(event:Event)=>setState((event as CustomEvent<SceneUpdate>).detail);window.addEventListener('pw-scene',listener);window.dispatchEvent(new Event('pw-scene-ready'));return()=>window.removeEventListener('pw-scene',listener)},[]);
  useEffect(()=>{setSelected(1)},[state?.pipelineId]);
- return state?<PipelineScene key={state.pipelineId} simulation={adapt(state.simulation)} selected={selected} onSelect={onSelect}/>:null;
+ return state?<PipelineScene key={state.pipelineId} simulation={adapt(state.simulation)} selected={selected} onSelect={onSelect} initialQuality={window.innerWidth<=760?"low":"standard"}/>:null;
 }
 const mount=document.getElementById('scene-mount');if(mount)createRoot(mount).render(<App/>);

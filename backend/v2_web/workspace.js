@@ -11,11 +11,15 @@ const icons=[
 const nav=[...document.querySelectorAll(".pw-side nav a")];
 nav.forEach((a,i)=>a.insertAdjacentHTML("afterbegin",svg(icons[i])));
 const menu=$("pw-menu"),side=document.querySelector(".pw-side");
-function toggle(open){side.classList.toggle("open",open);menu.setAttribute("aria-expanded",String(open));menu.setAttribute("aria-label",open?"Close navigation":"Open navigation");}
-menu.onclick=()=>toggle(!side.classList.contains("open"));
+const closeMenu=document.createElement("button");closeMenu.type="button";closeMenu.className="pw-close-menu";closeMenu.id="pw-close-menu";closeMenu.setAttribute("aria-label","Close navigation");closeMenu.textContent="✕";side.prepend(closeMenu);
+const smallScreen=window.matchMedia("(max-width:900px)");
+function toggle(open,focus=false){side.classList.toggle("open",open);side.inert=smallScreen.matches&&!open;menu.setAttribute("aria-expanded",String(open));menu.setAttribute("aria-label",open?"Close navigation":"Open navigation");if(focus&&smallScreen.matches)(open?closeMenu:menu).focus();}
+toggle(false);smallScreen.addEventListener("change",()=>toggle(false));
+menu.onclick=()=>toggle(!side.classList.contains("open"),true);
+closeMenu.onclick=()=>toggle(false,true);
 document.addEventListener("click",e=>{if(side.classList.contains("open")&&!side.contains(e.target)&&!menu.contains(e.target))toggle(false);});
-document.addEventListener("keydown",e=>{if(e.key==="Escape"){toggle(false);if(!$("pw-chat")?.hidden)closeChat();}});
-function currentOrg(){return $("org")?.value||new URLSearchParams(location.search).get("org")||user?.organizations?.[0]?.id||"";}
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){if(side.classList.contains("open"))toggle(false,true);if(!$("pw-chat")?.hidden)closeChat();}});
+function currentOrg(){const selected=$("org")?.value,requested=new URLSearchParams(location.search).get("org");return user?.organizations?.find(o=>o.id===selected)?.id||user?.organizations?.find(o=>o.id===requested)?.id||user?.organizations?.[0]?.id||"";}
 function workspaceLink(path){const u=new URL(path,location.origin);const org=currentOrg();if(org)u.searchParams.set("org",org);return u.pathname+u.search;}
 nav.forEach(a=>a.addEventListener("click",()=>{a.href=workspaceLink(new URL(a.href).pathname);}));
 let user=null;
@@ -33,7 +37,7 @@ function installChat(){
  $("pw-consent").onchange=controls;$("pw-prompt").oninput=controls;$("pw-chat-form").onsubmit=send;
  $("pw-conversations").onchange=()=>loadConversation($("pw-conversations").value);
  $("pw-full").onclick=()=>{$("pw-full").href=workspaceLink("/assistant")+(current?"&chat="+encodeURIComponent(current):"");};
- $("org")?.addEventListener("change",()=>{if(!$("pw-chat").hidden)openChat(true);});
+ $("org")?.addEventListener("change",()=>{if(!$("pw-chat").hidden)openChat(true);else activeOrg="";});
 }
 function status(s){$("pw-chat-status").textContent=s;}
 function controls(){if(!$("pw-send"))return;$("pw-send").disabled=busy||!configured||!$("pw-consent").checked||!$("pw-prompt").value.trim();for(const id of ["pw-conversations","pw-pipeline","pw-prompt","pw-consent"])$(id).disabled=busy;}
