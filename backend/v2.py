@@ -375,9 +375,9 @@ _LOGIN_DIR = Path(__file__).parent / "v2_web"
 
 
 @app.get("/", include_in_schema=False)
-def staging_login():
-    return FileResponse(_LOGIN_DIR / "index.html", headers={
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+def staging_login(auth: str = ""):
+    return FileResponse(_LOGIN_DIR / ("index.html" if auth else "home.html"), headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         "Referrer-Policy": "no-referrer",
     })
 
@@ -439,7 +439,7 @@ app.include_router(v2_notifications.build_router(connection, signed_in, org_memb
 @app.get("/notifications", include_in_schema=False)
 def notifications_page():
     return FileResponse(_LOGIN_DIR / "notifications.html", headers={
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         "Referrer-Policy": "no-referrer",
     })
 
@@ -456,7 +456,7 @@ app.include_router(v2_ai.build_router(connection, signed_in, org_membership, aud
 @app.get("/assistant", include_in_schema=False)
 def assistant_page():
     return FileResponse(_LOGIN_DIR / "assistant.html",headers={
-        "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         "Referrer-Policy":"no-referrer",
     })
 
@@ -469,3 +469,45 @@ def assistant_script():
 @app.get("/v2-assistant.css", include_in_schema=False)
 def assistant_style():
     return FileResponse(_LOGIN_DIR / "assistant.css",media_type="text/css")
+
+
+_V2_PAGE_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "Referrer-Policy": "no-referrer",
+}
+
+@app.get("/login", include_in_schema=False)
+def login_page():
+    return FileResponse(_LOGIN_DIR / "index.html", headers=_V2_PAGE_HEADERS)
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard_page():
+    return FileResponse(_LOGIN_DIR / "dashboard.html", headers={
+        **_V2_PAGE_HEADERS,
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    })
+
+@app.get("/v2-oil-terminal.webp", include_in_schema=False)
+def v2_oil_terminal():
+    image = _LOGIN_DIR / "oil-terminal.webp"
+    if not image.is_file():
+        image = Path(__file__).resolve().parent.parent / "frontend" / "public" / "assets" / "oil-terminal.webp"
+    return FileResponse(image, media_type="image/webp")
+
+@app.get("/v2-scene/scene.js", include_in_schema=False)
+def v2_scene_script():
+    scene = _LOGIN_DIR / "scene.js"
+    if not scene.is_file():
+        scene = Path(__file__).resolve().parent.parent / "frontend" / "dist-v2-scene" / "scene.js"
+    if not scene.is_file():
+        raise HTTPException(404, "3D bundle not built.")
+    return FileResponse(scene, media_type="application/javascript")
+
+def _web_asset(filename, media_type):
+    def asset():
+        return FileResponse(_LOGIN_DIR / filename, media_type=media_type)
+    return asset
+
+for _name in ("home", "workspace", "dashboard"):
+    for _ext, _mime in (("css", "text/css"), ("js", "application/javascript")):
+        app.add_api_route(f"/v2-{_name}.{_ext}", _web_asset(f"{_name}.{_ext}", _mime), methods=["GET"], include_in_schema=False)

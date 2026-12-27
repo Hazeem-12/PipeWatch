@@ -129,7 +129,10 @@ class GoogleTests(unittest.TestCase):
             org.assert_called_once_with(conn,user["id"],"Alice Example workspace")
 
     def test_staging_login_page(self):
-        result=self.client.get("/")
+        landing=self.client.get("/")
+        self.assertEqual(landing.status_code,200)
+        self.assertIn("Protect pipelines",landing.text)
+        result=self.client.get("/login")
         self.assertEqual(result.status_code,200)
         self.assertIn("Continue with Google",result.text)
         self.assertIn("Content-Security-Policy",result.headers)

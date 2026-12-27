@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PipeWatch 2.0 | Pipeline maps</title><link rel="stylesheet" href="/leaflet.css"><link rel="stylesheet" href="/v2-maps.css"><script src="/leaflet.js" defer></script><script src="/protomaps-leaflet.js" defer></script><script src="/v2-maps.js" defer></script></head>
-<body>
-<header class="topbar"><a class="brand" href="/"><span class="brandmark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span><span>PipeWatch</span></a><nav><a href="/maps">Workspace</a><span aria-current="page">Pipeline maps</span><a href="/assistant">Assistant</a></nav><a class="notification-link" id="notification-link" href="/notifications">Notifications <span id="notification-badge" hidden></span></a><span class="environment">Simulation</span><button id="signout" class="quiet">Sign out</button></header>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PipeWatch 2.0 | Pipeline maps</title><link rel="stylesheet" href="/leaflet.css"><link rel="stylesheet" href="/v2-maps.css"><script src="/leaflet.js" defer></script><script src="/protomaps-leaflet.js" defer></script><script src="/v2-maps.js" defer></script><link rel="stylesheet" href="/v2-workspace.css"><script defer src="/v2-workspace.js"></script></head>
+<body class="pw-workspace">
+<header class="pw-shell"><div class="pw-side"><a href="/" class="pw-brand"><span class="pw-mark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span><span>Pipe<span class="pw-accent">Watch</span><small>PIPELINE INTELLIGENCE</small></span></a><nav aria-label="Workspace navigation"><a href="/dashboard">Dashboard</a><a href="/maps" aria-current="page">Pipeline maps</a><a href="/notifications" id="notification-link">Notifications<span id="notification-badge" hidden></span></a><a href="/assistant">AI assistant</a></nav><div class="pw-bottom"><span id="pw-account"></span><button id="signout" class="quiet">Sign out</button></div></div><div class="pw-top"><button type="button" id="pw-menu" aria-expanded="false" aria-label="Open navigation">☰</button><strong>Pipeline maps</strong><span>Simulation only</span></div></header>
 <main>
   <aside class="sidebar">
-    <div class="side-head"><p class="eyebrow">NETWORK MANAGEMENT</p><h1>Pipeline maps</h1><p class="subtle">Create and visualize your own pipeline network.</p><label>Organization<select id="org" disabled><option>Loading workspace…</option></select></label></div>
+    <div class="side-head"><p class="eyebrow"></p><h1>Pipeline maps</h1><p class="subtle">Create and visualize your own pipeline network.</p><label>Organization<select id="org" disabled><option>Loading workspace…</option></select></label></div>
     <div class="actions"><button id="new" disabled>+ New pipeline</button><button id="example" class="secondary" disabled>Load sample</button></div>
     <div id="list-status" class="subtle" role="status">Loading pipelines…</div><div id="pipeline-list" class="pipeline-list"></div>
     <div id="editor" hidden>
@@ -20,7 +20,7 @@
     <div class="side-footer"><span class="dot"></span> Private organization data</div>
   </aside>
   <section class="canvas">
-    <div class="map-heading"><div><p class="eyebrow">GEOGRAPHICAL OVERVIEW</p><h2 id="map-title">Your network</h2><p id="map-subtitle" class="subtle">Choose a pipeline or create a new route.</p></div><button id="fit" class="secondary" disabled>Fit route</button></div>
+    <div class="map-heading"><div><p class="eyebrow"></p><h2 id="map-title">Your network</h2><p id="map-subtitle" class="subtle">Choose a pipeline or create a new route.</p></div><button id="fit" class="secondary" disabled>Fit route</button></div>
     <div class="metrics"><div><span>Length</span><strong id="length">—</strong></div><div><span>Stations</span><strong id="station-count">0</strong></div><div><span>Sections</span><strong id="sections">0</strong></div><div><span>Monitoring</span><strong class="status-text" id="monitor-status">Not started</strong></div></div>
     <div id="sim-panel" class="sim-panel" hidden>
       <div class="sim-heading"><div><h3>Leak detection simulation</h3><p class="subtle" id="sim-info">Simulated sensor readings only. No real equipment is connected.</p></div><span class="sim-badge" id="sim-badge">Ready</span></div>

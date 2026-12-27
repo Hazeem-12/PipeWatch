@@ -1,9 +1,9 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let creating=false;
+let creating=new URLSearchParams(location.search).get("register")==="1";
 const messages={existing:"This email already has a password account. Please sign in using your existing password.",failed:"Google login could not be verified. Try again.",cancelled:"Google sign in was cancelled.",unavailable:"Google sign in is temporarily unavailable."};
 const auth=new URLSearchParams(location.search).get("auth");
-if(auth){$("message").textContent=messages[auth]||"";history.replaceState(null,"","/");}
+if(auth){$("message").textContent=messages[auth]||"";history.replaceState(null,"","/login");}
 async function api(path,method="GET",body){
   const response=await fetch("/api/v2"+path,{method,headers:body?{"Content-Type":"application/json"}:{},body:body?JSON.stringify(body):undefined,credentials:"same-origin"});
   const data=await response.json();
@@ -11,7 +11,7 @@ async function api(path,method="GET",body){
   return data;
 }
 function showUser(user){
-  if(user.organizations.length){location.replace("/maps");return;}
+  if(user.organizations.length){location.replace("/dashboard");return;}
   $("signed-out").hidden=true;$("signed-in").hidden=false;
   $("heading").textContent="Welcome, "+user.name;$("message").textContent="";
   $("profile").textContent=user.email;$("organizations").replaceChildren();
@@ -38,4 +38,5 @@ $("login-form").onsubmit=async e=>{
 };
 $("logout").onclick=async()=>{try{await api("/auth/logout","POST");creating=false;showForm();}catch(err){$("message").textContent=err.message;}};
 api("/auth/config").then(v=>{$("google").hidden=!v.google_enabled;$("google-note").hidden=v.google_enabled;}).catch(()=>{$("google-note").hidden=false;});
+showForm();
 api("/me").then(showUser).catch(()=>{});
