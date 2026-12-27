@@ -13,7 +13,7 @@ function element(tag,text,className){
   const el=document.createElement(tag);el.textContent=text;if(className)el.className=className;return el;
 }
 function render(data){
-  $("unread").textContent=data.unread;$("enabled").checked=data.in_app;
+  $("unread").textContent=data.unread;$("enabled").checked=data.in_app;window.dispatchEvent(new CustomEvent("pw-unread-updated",{detail:{org:org.id,count:data.unread}}));
   $("read-all").disabled=!data.unread;
   const host=$("notifications");host.replaceChildren();
   show(data.notifications.length?"Showing up to 100 recent alerts. Unread alerts appear first.":"You're all caught up. New confirmed simulated leaks will appear here.");

@@ -17,13 +17,13 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import psycopg
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
 
 from .v2_db import connection
-from . import v2_google
+from . import v2_google, v2_password_reset
 from pathlib import Path
 
 app = FastAPI(title="PipeWatch 2.0 API", version="2.0.0-dev")
@@ -232,7 +232,7 @@ def login(data: Login, request: Request, response: Response):
     with connection() as conn:
         user = conn.execute("""
           SELECT id,display_name,email,email_verified_at,password_hash FROM pipewatch.users
-          WHERE lower(email)=%s
+          WHERE lower(email)=%s FOR SHARE
         """, (data.email.strip().lower(),)).fetchone()
         if not verify_password(data.password,user["password_hash"] if user else None):
             raise HTTPException(401,"Incorrect email or password.")
@@ -252,6 +252,120 @@ def logout(request: Request, response: Response):
 def me(request: Request):
     with connection() as conn:
         return user_view(conn,signed_in(conn,request))
+
+
+class ProfileUpdate(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def normalized(cls, value: str):
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Enter a valid name")
+        return value
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=10, max_length=128)
+
+
+class ResetRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def normalized(cls, value: str):
+        value = value.strip().lower()
+        if not EMAIL_RE.fullmatch(value):
+            raise ValueError("Invalid email")
+        return value
+
+
+class ResetConfirmation(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=10, max_length=128)
+
+
+@app.get("/api/v2/account/settings")
+def account_settings(request: Request):
+    with connection() as conn:
+        user = signed_in(conn, request)
+        detail = conn.execute("SELECT password_hash IS NOT NULL AS has_password FROM pipewatch.users WHERE id=%s",
+                              (user["id"],)).fetchone()
+        return {**user_view(conn, user), "has_password": bool(detail["has_password"])}
+
+
+@app.patch("/api/v2/account/profile")
+def update_profile(data: ProfileUpdate, request: Request):
+    with connection() as conn:
+        user = signed_in(conn, request)
+        updated = conn.execute("""
+          UPDATE pipewatch.users SET display_name=%s WHERE id=%s
+          RETURNING id,display_name,email,email_verified_at
+        """, (data.name, user["id"])).fetchone()
+        return user_view(conn, updated)
+
+
+@app.post("/api/v2/account/password")
+def change_password(data: PasswordChange, request: Request, response: Response):
+    rate_limit(request)
+    with connection() as conn:
+        user = signed_in(conn, request)
+        row = conn.execute("SELECT password_hash FROM pipewatch.users WHERE id=%s FOR UPDATE",
+                           (user["id"],)).fetchone()
+        if not row["password_hash"] or not verify_password(data.current_password, row["password_hash"]):
+            raise HTTPException(400, "Current password is incorrect or this account uses Google sign in.")
+        conn.execute("UPDATE pipewatch.users SET password_hash=%s WHERE id=%s",
+                     (hash_password(data.password), user["id"]))
+        conn.execute("DELETE FROM pipewatch.sessions WHERE user_id=%s", (user["id"],))
+        set_session(conn, response, user["id"])
+        return {"status": "updated"}
+
+
+@app.post("/api/v2/auth/password-reset/request")
+def request_password_reset(data: ResetRequest, request: Request, tasks: BackgroundTasks):
+    rate_limit(request)
+    cfg = v2_password_reset.config()
+    if cfg is None:
+        raise HTTPException(503, "Email password recovery is not configured.")
+    # Perform the lookup and delivery asynchronously, so eligibility is not
+    # disclosed by the response body or network send time.
+    if v2_password_reset.allow_email(data.email):
+        def deliver():
+            try:
+                with connection() as conn:
+                    row = conn.execute("SELECT id,email,password_hash FROM pipewatch.users WHERE lower(email)=%s",
+                                       (data.email,)).fetchone()
+                if row and row["password_hash"]:
+                    token = v2_password_reset.issue(row["id"], row["password_hash"], cfg[1])
+                    v2_password_reset.send_reset(cfg, row["email"], token)
+            except Exception:
+                pass
+        tasks.add_task(deliver)
+    return {"status": "accepted"}
+
+
+@app.post("/api/v2/auth/password-reset/confirm")
+def confirm_password_reset(data: ResetConfirmation, request: Request):
+    rate_limit(request)
+    cfg = v2_password_reset.config()
+    if cfg is None:
+        raise HTTPException(503, "Email password recovery is not configured.")
+    user_id = v2_password_reset.parse(data.token)
+    if user_id is None:
+        raise HTTPException(400, "Reset link is invalid or expired.")
+    with connection() as conn:
+        row = conn.execute("SELECT password_hash FROM pipewatch.users WHERE id=%s FOR UPDATE",
+                           (user_id,)).fetchone()
+        if not row or not v2_password_reset.valid(data.token, row["password_hash"], cfg[1]):
+            raise HTTPException(400, "Reset link is invalid or expired.")
+        conn.execute("UPDATE pipewatch.users SET password_hash=%s WHERE id=%s",
+                     (hash_password(data.password), user_id))
+        conn.execute("DELETE FROM pipewatch.sessions WHERE user_id=%s", (user_id,))
+        return {"status": "updated"}
+
 
 @app.get("/api/v2/organizations")
 def organizations(request: Request):
@@ -275,6 +389,17 @@ def organization(org_id: UUID, request: Request):
     with connection() as conn:
         user = signed_in(conn,request)
         return org_membership(conn,org_id,user["id"])
+
+
+@app.patch("/api/v2/organizations/{org_id}")
+def rename_organization(org_id: UUID, data: OrganizationCreate, request: Request):
+    with connection() as conn:
+        user = signed_in(conn, request)
+        member = org_membership(conn, org_id, user["id"], ("admin",))
+        conn.execute("UPDATE pipewatch.organizations SET name=%s WHERE id=%s", (data.name, org_id))
+        audit(conn, org_id, user["id"], "organization.renamed", "organization", org_id)
+        return {**member, "name": data.name}
+
 
 @app.get("/api/v2/organizations/{org_id}/members")
 def members(org_id: UUID, request: Request):
@@ -324,7 +449,8 @@ def google_account(conn, claims):
 
 @app.get("/api/v2/auth/config")
 def auth_config():
-    return {"google_enabled": v2_google.config() is not None}
+    return {"google_enabled": v2_google.config() is not None,
+            "password_reset_enabled": v2_password_reset.config() is not None}
 
 
 @app.get("/api/v2/auth/google/start")
@@ -481,11 +607,23 @@ def login_page():
     return FileResponse(_LOGIN_DIR / "index.html", headers=_V2_PAGE_HEADERS)
 
 @app.get("/dashboard", include_in_schema=False)
+@app.get("/monitoring", include_in_schema=False)
+@app.get("/incidents", include_in_schema=False)
 def dashboard_page():
     return FileResponse(_LOGIN_DIR / "dashboard.html", headers={
         **_V2_PAGE_HEADERS,
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     })
+
+@app.get("/settings", include_in_schema=False)
+def settings_page():
+    return FileResponse(_LOGIN_DIR / "settings.html", headers=_V2_PAGE_HEADERS)
+
+
+@app.get("/v2-workspace-preview.webp", include_in_schema=False)
+def v2_workspace_preview():
+    return FileResponse(_LOGIN_DIR / "workspace-preview.webp", media_type="image/webp")
+
 
 @app.get("/v2-oil-terminal.webp", include_in_schema=False)
 def v2_oil_terminal():
@@ -508,6 +646,6 @@ def _web_asset(filename, media_type):
         return FileResponse(_LOGIN_DIR / filename, media_type=media_type)
     return asset
 
-for _name in ("home", "workspace", "dashboard"):
+for _name in ("home", "workspace", "dashboard", "settings"):
     for _ext, _mime in (("css", "text/css"), ("js", "application/javascript")):
         app.add_api_route(f"/v2-{_name}.{_ext}", _web_asset(f"{_name}.{_ext}", _mime), methods=["GET"], include_in_schema=False)

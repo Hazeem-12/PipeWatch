@@ -8,27 +8,45 @@ const icons=[
 '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
 '<path d="M21 12a8.5 8.5 0 0 1-8.5 8.5H4l2-4A8.5 8.5 0 1 1 21 12Z"/><path d="M8 12h8M8 9h5"/>'
 ];
+
 const nav=[...document.querySelectorAll(".pw-side nav a")];
-nav.forEach((a,i)=>a.insertAdjacentHTML("afterbegin",svg(icons[i])));
+const routeIcons={"/dashboard":icons[0],"/maps":icons[1],"/monitoring":'<path d="M3 12h4l3-7 4 14 3-7h4"/>',"/incidents":'<path d="m10.5 4-8 14A1.5 1.5 0 0 0 4 20h16a1.5 1.5 0 0 0 1.4-2.1l-8-14a1.6 1.6 0 0 0-2.8 0ZM12 9v4m0 3h.01"/>',"/notifications":icons[2],"/assistant":icons[3]};
+for(const a of nav){const path=new URL(a.href).pathname;const label=a.textContent.trim();a.setAttribute("aria-label",label);a.title=label;a.insertAdjacentHTML("afterbegin",svg(routeIcons[path]||icons[0]));if(path===location.pathname)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");}
+const settings=document.querySelector(".pw-settings");settings.insertAdjacentHTML("afterbegin",svg('<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>'));settings.setAttribute("aria-label","Settings");settings.title="Settings";if(location.pathname==="/settings")settings.setAttribute("aria-current","page");
+const signout=$("signout");signout.insertAdjacentHTML("afterbegin",svg('<path d="M10 17l5-5-5-5m5 5H3m12-9h5v18h-5"/>'));signout.setAttribute("aria-label","Sign out");signout.title="Sign out";
 const menu=$("pw-menu"),side=document.querySelector(".pw-side");
 const closeMenu=document.createElement("button");closeMenu.type="button";closeMenu.className="pw-close-menu";closeMenu.id="pw-close-menu";closeMenu.setAttribute("aria-label","Close navigation");closeMenu.textContent="✕";side.prepend(closeMenu);
 const smallScreen=window.matchMedia("(max-width:900px)");
-function toggle(open,focus=false){side.classList.toggle("open",open);side.inert=smallScreen.matches&&!open;menu.setAttribute("aria-expanded",String(open));menu.setAttribute("aria-label",open?"Close navigation":"Open navigation");if(focus&&smallScreen.matches)(open?closeMenu:menu).focus();}
+function toggle(open,focus=false){side.classList.toggle("open",open);side.inert=smallScreen.matches&&!open;menu.setAttribute("aria-expanded",String(smallScreen.matches?open:!document.body.classList.contains("pw-collapsed")));menu.setAttribute("aria-label",smallScreen.matches?(open?"Close navigation":"Open navigation"):(document.body.classList.contains("pw-collapsed")?"Expand sidebar":"Collapse sidebar"));if(focus&&smallScreen.matches)(open?closeMenu:menu).focus();}
 toggle(false);smallScreen.addEventListener("change",()=>toggle(false));
-menu.onclick=()=>toggle(!side.classList.contains("open"),true);
+menu.onclick=()=>{if(smallScreen.matches)toggle(!side.classList.contains("open"),true);else{document.body.classList.toggle("pw-collapsed");toggle(false);window.dispatchEvent(new Event("resize"));}};
 closeMenu.onclick=()=>toggle(false,true);
 document.addEventListener("click",e=>{if(side.classList.contains("open")&&!side.contains(e.target)&&!menu.contains(e.target))toggle(false);});
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){if(side.classList.contains("open"))toggle(false,true);if(!$("pw-chat")?.hidden)closeChat();}});
 function currentOrg(){const selected=$("org")?.value,requested=new URLSearchParams(location.search).get("org");return user?.organizations?.find(o=>o.id===selected)?.id||user?.organizations?.find(o=>o.id===requested)?.id||user?.organizations?.[0]?.id||"";}
-function workspaceLink(path){const u=new URL(path,location.origin);const org=currentOrg();if(org)u.searchParams.set("org",org);return u.pathname+u.search;}
-nav.forEach(a=>a.addEventListener("click",()=>{a.href=workspaceLink(new URL(a.href).pathname);}));
+function workspaceLink(path){const u=new URL(path,location.origin);const org=currentOrg();if(org)u.searchParams.set("org",org);if(["/dashboard","/monitoring","/incidents"].includes(u.pathname)){const pipeline=$("pipe")?.value||new URLSearchParams(location.search).get("pipeline");if(pipeline)u.searchParams.set("pipeline",pipeline);}return u.pathname+u.search;}
+[...nav,settings,$("pw-top-notifications")].forEach(a=>a.addEventListener("click",()=>{a.href=workspaceLink(new URL(a.href).pathname);}));
 let user=null;
 async function api(path,method="GET",body){
  const r=await fetch("/api/v2"+path,{method,credentials:"same-origin",headers:body?{"Content-Type":"application/json"}:{},body:body?JSON.stringify(body):undefined});
  if(r.status===401){location.replace("/login");throw Error("Please sign in again.");}
  const data=await r.json();if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:"Request failed.");return data;
 }
-api("/me").then(u=>{user=u;$("pw-account").textContent=u.name; if(location.pathname!=="/assistant"&&u.organizations.length)installChat();}).catch(()=>{});
+
+async function refreshUnread(){
+ const org=currentOrg();if(!org)return;
+ try{const data=await api("/organizations/"+org+"/notifications/unread");if(currentOrg()!==org)return;
+ const badge=$("notification-badge"),dot=$("pw-unread-dot");if(badge){badge.hidden=!data.unread;badge.textContent=data.unread>99?"99+":String(data.unread);}if(dot)dot.hidden=!data.unread;
+ }catch{}
+}
+function setIdentity(u){user=u;$("pw-account").textContent=u.name;const initials=u.name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join("").toUpperCase();for(const id of ["pw-avatar","pw-top-avatar"])if($(id))$(id).textContent=initials||"—";const org=u.organizations.find(o=>o.id===currentOrg());if($("pw-workspace-name"))$("pw-workspace-name").textContent=org?.name||"";}
+api("/me").then(u=>{setIdentity(u);if(location.pathname!=="/assistant"&&u.organizations.length)installChat();refreshUnread();}).catch(()=>{});
+$("org")?.addEventListener("change",()=>{if(user)setIdentity(user);refreshUnread();});
+window.addEventListener("pw-identity-updated",e=>{setIdentity(e.detail);refreshUnread();});
+window.addEventListener("pw-incident-count",e=>{const b=$("pw-incident-badge");if(b){b.hidden=!e.detail;b.textContent=String(e.detail);}refreshUnread();});
+window.addEventListener("pw-unread-updated",e=>{if(e.detail.org!==currentOrg())return;const badge=$("notification-badge"),dot=$("pw-unread-dot"),count=e.detail.count;if(badge){badge.hidden=!count;badge.textContent=count>99?"99+":String(count);}if(dot)dot.hidden=!count;});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshUnread();});
+
 let activeOrg="",current=null,busy=false,configured=false,epoch=0;
 function installChat(){
  const launch=document.createElement("button");launch.className="pw-chat-launch";launch.id="pw-chat-launch";launch.type="button";launch.title="Open PipeWatch Assistant";launch.setAttribute("aria-label",launch.title);launch.setAttribute("aria-expanded","false");launch.innerHTML=svg(icons[3]);

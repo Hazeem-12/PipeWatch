@@ -56,6 +56,6 @@ class NotificationTests(unittest.TestCase):
         client=TestClient(v2.app)
         self.assertIn("Emergency notifications",client.get("/notifications").text)
         self.assertIn("notification-badge",client.get("/maps").text)
-        self.assertIn("Incident alerts",client.get("/").text)
+        self.assertIn("Incident notifications",client.get("/").text)
 
 if __name__=="__main__":unittest.main()

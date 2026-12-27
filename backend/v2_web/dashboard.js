@@ -2,7 +2,10 @@
 (()=>{
 const $=id=>document.getElementById(id);
 const query=new URLSearchParams(location.search);
-let user=null,org=null,pipe=null,pipes=[],sim=null,busy=false,epoch=0,timer=null;
+const view=location.pathname==="/monitoring"?"monitoring":location.pathname==="/incidents"?"incidents":"overview";
+document.body.dataset.view=view;
+if(view!=="overview"){$("dash-title").textContent=view==="monitoring"?"Pipeline monitoring":"Incident history";$("pw-page-title").textContent=view==="monitoring"?"Monitoring":"Incidents";if(view==="incidents"){$("incident-heading").textContent="Incident history";$("dash-notifications").textContent="Notifications →";}}
+let user=null,org=null,pipe=null,pipes=[],sim=null,busy=false,epoch=0,timer=null,lastOpen=-1;
 const can=()=>org&&["admin","engineer","operator"].includes(org.role);
 const base=()=>"/organizations/"+org.id+"/pipelines";
 const end=()=>base()+"/"+pipe.id;
@@ -30,9 +33,12 @@ function draw(){
  $("dash-banner").className="dash-banner "+(confirmed?"confirmed":suspected?"suspected":"");
  $("dash-state").textContent=confirmed?"Confirmed simulated leak":suspected?"Possible leak":sim?.running?"Monitoring":"Simulation paused";
  if(!sim?.initialized)$("dash-state").textContent="Ready to monitor";
- $("dash-state-description").textContent=confirmed?"Review the affected section.":suspected?"Waiting for consecutive readings.":sim?.initialized?(sim.running?"Readings update approximately every two seconds.":"Last recorded readings are shown."):"Start the simulation to collect readings.";
+ const hit=sections.find(s=>s.status==="confirmed");
+ $("dash-alert-link").hidden=!hit||view==="incidents";
+ $("pw-simulation").textContent=sim?.running?"Simulation running":sim?.initialized?"Simulation paused":"Simulation only";
+ $("dash-state-description").textContent=confirmed?(hit?"Section "+hit.section_no+" · "+hit.upstream+" to "+hit.downstream+" · "+fmt(hit.flow_loss_pct,1)+"% flow loss · "+fmt(hit.pressure_deficit_bar,2)+" bar pressure deficit":"Review the affected section."):suspected?"Waiting for consecutive readings.":sim?.initialized?(sim.running?"Readings update approximately every two seconds.":"Last recorded readings are shown."):"Start the simulation to collect readings.";
  $("dash-updated").textContent=sim?.last_sample_at?"Updated "+new Date(sim.last_sample_at).toLocaleTimeString():"";
- $("inlet").textContent=fmt(readings[0]?.flow_m3_h);$("outlet").textContent=fmt(readings.at(-1)?.flow_m3_h);$("pressure").textContent=fmt(readings[0]?.pressure_bar,2);$("open-incidents").textContent=incidents.filter(i=>i.state!=="resolved").length;
+ $("inlet").textContent=fmt(readings[0]?.flow_m3_h);$("outlet").textContent=fmt(readings.at(-1)?.flow_m3_h);$("pressure").textContent=fmt(readings[0]?.pressure_bar,2);const open=incidents.filter(i=>i.state!=="resolved").length;$("open-incidents").textContent=open;$("open-incidents").closest("div").classList.toggle("has-incidents",open>0);if(open!==lastOpen){lastOpen=open;window.dispatchEvent(new CustomEvent("pw-incident-count",{detail:open}));}
  $("station-count").textContent=stations.length+" stations";
  const r=$("dash-readings"),sr=$("dash-sections");r.replaceChildren();sr.replaceChildren();
  stations.forEach((s,i)=>{const d=readings.find(x=>x.sequence_no===s.sequence_no),st=sections[i-1]?.status|| (d?"normal":"unmonitored");const tr=row(r,[s.name,fmt(d?.flow_m3_h),fmt(d?.pressure_bar,2),fmt(d?.temperature_c),[st,"section-status "+st]]);tr.dataset.station=String(s.sequence_no);});
@@ -43,7 +49,7 @@ function draw(){
  if(i.state!=="resolved"){const b=document.createElement("button");b.className="secondary";b.textContent="Resolve";b.disabled=busy||!can()||sim.fault===i.section_no;b.onclick=()=>action("/incidents/"+i.id+"/resolve",null,true);div.append(b);}list.append(div);});
  const five=stations.length===5;
  $("scene-mount").hidden=!five;$("schematic").hidden=five;$("scene-description").hidden=!five;
- if(five){window.dispatchEvent(new CustomEvent("pw-scene",{detail:{simulation:sim,pipelineId:pipe.id}}));}
+ if(view==="incidents"){window.dispatchEvent(new CustomEvent("pw-scene",{detail:null}));}else if(five){window.dispatchEvent(new CustomEvent("pw-scene",{detail:{simulation:sim,pipelineId:pipe.id}}));}
  else{window.dispatchEvent(new CustomEvent("pw-scene",{detail:null}));const grid=$("schematic-stations");grid.replaceChildren();stations.forEach((s,i)=>{const d=readings[i],el=document.createElement("div");el.className="schematic-station "+(sections[i-1]?.status||"");const label=document.createElement("b");label.textContent=s.name;const val=document.createElement("span");val.textContent=d?fmt(d.pressure_bar,2)+" bar":"—";el.append(label,val);grid.append(el);});}
  controls();
 }
@@ -58,12 +64,12 @@ async function loadPipe(id){
  clearTimeout(timer);const token=++epoch;pipe=null;sim=null;window.dispatchEvent(new CustomEvent("pw-scene",{detail:null}));busy=true;controls();$("dash-content").hidden=true;status("Loading pipeline…");
  try{const selected=await api(base()+"/"+id);if(token!==epoch)return;
  pipe=selected;const data=await api(end()+"/simulation");if(token!==epoch)return;sim=data;
- $("section").replaceChildren();for(let n=1;n<pipe.stations.length;n++)$("section").add(new Option("Section "+n,n));
- $("dash-description").textContent=pipe.name+" · "+fmt(pipe.length_km,2)+" km";$("map-pipe").href=href("/maps",true);$("dash-notifications").href=href("/notifications");$("dash-content").hidden=false;status("");
+ $("section").replaceChildren();for(let n=1;n<pipe.stations.length;n++)$("section").add(new Option("Section "+n+" · "+pipe.stations[n-1].name+" → "+pipe.stations[n].name,n));if(sim?.fault!=null)$("section").value=String(sim.fault);
+ $("dash-description").textContent=pipe.name+" · "+fmt(pipe.length_km,2)+" km · "+pipe.stations.length+" stations";$("map-pipe").href=href("/maps",true);$("dash-notifications").href=href(view==="incidents"?"/notifications":"/incidents",view!=="incidents");$("dash-alert-link").href=href("/incidents",true);$("dash-content").hidden=false;status("");
  }catch(e){if(token===epoch)status(e.message);}
  finally{if(token===epoch){busy=false;controls();if(pipe&&sim)draw();schedule();}}
 }
-async function loadOrg(id){clearTimeout(timer);const token=++epoch;org=user.organizations.find(o=>o.id===id);if(!org)return;pipe=null;sim=null;window.dispatchEvent(new CustomEvent("pw-scene",{detail:null}));pipes=[];busy=true;controls();$("dash-content").hidden=true;$("dash-empty").hidden=true;status("Loading pipelines…");
+async function loadOrg(id){clearTimeout(timer);const token=++epoch;org=user.organizations.find(o=>o.id===id);if(!org)return;pipe=null;sim=null;window.dispatchEvent(new CustomEvent("pw-scene",{detail:null}));pipes=[];lastOpen=-1;window.dispatchEvent(new CustomEvent("pw-incident-count",{detail:0}));busy=true;controls();$("dash-content").hidden=true;$("dash-empty").hidden=true;status("Loading pipelines…");
  try{const data=await api(base());if(token!==epoch)return;pipes=data;$("pipe").replaceChildren();data.forEach(p=>$("pipe").add(new Option(p.name,p.id)));$("create-pipe").href=href("/maps");if(!data.length){$("dash-empty").hidden=false;status("");return;}const chosen=data.find(p=>p.id===query.get("pipeline"))||data[0];$("pipe").value=chosen.id;await loadPipe(chosen.id);}
  catch(e){if(token===epoch)status(e.message);}finally{if(token===epoch){busy=false;controls();}}
 }
