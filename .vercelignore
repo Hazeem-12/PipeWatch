@@ -1,0 +1,12 @@
+.git
+.venv
+.pytest_cache
+**/__pycache__
+**/node_modules
+.env
+.env.*
+backend/data
+frontend/dist
+frontend/dist-v2-scene
+docs
+tests

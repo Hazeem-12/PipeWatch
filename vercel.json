@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "functions": {
+    "backend/v2.py": {
+      "maxDuration": 60,
+      "includeFiles": "backend/v2_web/**",
+      "excludeFiles": "{frontend/**,tests/**,docs/**,backend/data/**,**/__pycache__/**}"
+    }
+  }
+}

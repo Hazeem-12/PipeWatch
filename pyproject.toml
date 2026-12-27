@@ -1,0 +1,5 @@
+[tool.vercel]
+entrypoint = "backend.v2:app"
+
+[tool.vercel.scripts]
+build = "bash scripts/build-vercel.sh"
