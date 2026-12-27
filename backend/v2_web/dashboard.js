@@ -35,7 +35,8 @@ function draw(){
  if(!sim?.initialized)$("dash-state").textContent="Ready to monitor";
  const hit=sections.find(s=>s.status==="confirmed");
  $("dash-alert-link").hidden=!hit||view==="incidents";
- $("pw-simulation").textContent=sim?.running?"Simulation running":sim?.initialized?"Simulation paused":"Simulation only";
+ const movement=sim?.running?"Simulation running":sim?.initialized?"Simulation paused":"Simulation only";
+ $("pw-simulation").textContent=movement;$("dash-mobile-state").textContent=movement;$("dash-mobile-state").classList.toggle("running",!!sim?.running);
  $("dash-state-description").textContent=confirmed?(hit?"Section "+hit.section_no+" · "+hit.upstream+" to "+hit.downstream+" · "+fmt(hit.flow_loss_pct,1)+"% flow loss · "+fmt(hit.pressure_deficit_bar,2)+" bar pressure deficit":"Review the affected section."):suspected?"Waiting for consecutive readings.":sim?.initialized?(sim.running?"Readings update approximately every two seconds.":"Last recorded readings are shown."):"Start the simulation to collect readings.";
  $("dash-updated").textContent=sim?.last_sample_at?"Updated "+new Date(sim.last_sample_at).toLocaleTimeString():"";
  $("inlet").textContent=fmt(readings[0]?.flow_m3_h);$("outlet").textContent=fmt(readings.at(-1)?.flow_m3_h);$("pressure").textContent=fmt(readings[0]?.pressure_bar,2);const open=incidents.filter(i=>i.state!=="resolved").length;$("open-incidents").textContent=open;$("open-incidents").closest("div").classList.toggle("has-incidents",open>0);if(open!==lastOpen){lastOpen=open;window.dispatchEvent(new CustomEvent("pw-incident-count",{detail:open}));}
